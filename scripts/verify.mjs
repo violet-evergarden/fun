@@ -1,0 +1,728 @@
+/**
+ * Automated acceptance test for Ashen Wood.
+ *
+ *   pnpm verify
+ *
+ * Uses headed Chrome on the real GPU (real input events, real frame timing).
+ * Headless SwiftShader rendering is far too slow for the time-based assertions.
+ *
+ * Starts the Vite dev server, drives the game with real keyboard / mouse input
+ * through Playwright, asserts gameplay behaviour, measures frame times and
+ * writes screenshots + artifacts/verify-report.json.
+ */
+import { spawn } from 'node:child_process';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const artifacts = path.join(root, 'artifacts');
+const PORT = Number(process.env.VERIFY_PORT ?? 5199);
+const BASE_URL = `http://127.0.0.1:${PORT}/`;
+const CHROME =
+  process.env.CHROME_PATH ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const headless = process.env.HEADLESS === '1';
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const checks = [];
+const report = { startedAt: new Date().toISOString(), headless, checks, measurements: {} };
+
+function check(name, ok, detail = '') {
+  checks.push({ name, ok: Boolean(ok), detail: String(detail) });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
+}
+
+function fpsStats(samplesMs) {
+  if (!samplesMs.length) return { avg: 0, min: 0, p95Ms: 0, avgMs: 0, maxMs: 0, samples: 0 };
+  const sorted = [...samplesMs].sort((a, b) => a - b);
+  const sum = (ms) => ms.reduce((a, b) => a + b, 0);
+  const avgMs = sum(samplesMs) / samplesMs.length;
+  const p95Ms = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+  const maxMs = sorted[sorted.length - 1];
+  return {
+    avg: +(1000 / avgMs).toFixed(1),
+    min: +(1000 / maxMs).toFixed(1),
+    p95Ms: +p95Ms.toFixed(2),
+    avgMs: +avgMs.toFixed(2),
+    maxMs: +maxMs.toFixed(2),
+    samples: samplesMs.length,
+  };
+}
+
+const viteBin = path.join(root, 'node_modules', '.bin', 'vite');
+const server = spawn(viteBin, ['--port', String(PORT), '--strictPort', '--host', '127.0.0.1'], {
+  cwd: root,
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+let serverLog = '';
+server.stdout.on('data', (d) => (serverLog += d.toString()));
+server.stderr.on('data', (d) => (serverLog += d.toString()));
+
+async function waitForServer() {
+  for (let i = 0; i < 160; i += 1) {
+    try {
+      const res = await fetch(BASE_URL);
+      if (res.ok) return;
+    } catch {
+      // not up yet
+    }
+    await sleep(250);
+  }
+  throw new Error(`Vite dev server did not start:\n${serverLog}`);
+}
+
+let browser;
+let exitCode = 0;
+
+try {
+  await waitForServer();
+  await mkdir(artifacts, { recursive: true });
+
+  browser = await chromium.launch({
+    executablePath: CHROME,
+    headless,
+    args: [
+      '--disable-background-timer-throttling',
+      '--disable-backgrounding-occluded-windows',
+      '--disable-renderer-backgrounding',
+      '--window-size=1440,900',
+      ...(headless
+        ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
+        : []),
+    ],
+  });
+
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1,
+  });
+  // Measure the display/rAF cadence of this environment with a blank page.
+  const blankPage = await context.newPage();
+  await blankPage.goto('about:blank');
+  const blankRaf = await blankPage.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const times = [];
+        let last = performance.now();
+        const tick = (now) => {
+          const delta = now - last;
+          last = now;
+          if (delta > 0) times.push(delta);
+          if (times.length >= 60) {
+            times.sort((a, b) => a - b);
+            resolve({
+              medianMs: +times[30].toFixed(2),
+              minMs: +times[0].toFixed(2),
+              maxMs: +times[59].toFixed(2),
+            });
+          } else {
+            requestAnimationFrame(tick);
+          }
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+  await blankPage.close();
+  report.measurements.displayCadence = blankRaf;
+  console.log(`INFO  blank-page rAF cadence: ${JSON.stringify(blankRaf)}`);
+
+  const page = await context.newPage();
+
+  const consoleErrors = [];
+  const consoleWarnings = [];
+  const pageErrors = [];
+  const failedRequests = [];
+  page.on('console', (msg) => {
+    const type = msg.type();
+    if (type === 'error') consoleErrors.push(msg.text());
+    else if (type === 'warning') consoleWarnings.push(msg.text());
+  });
+  page.on('pageerror', (err) => pageErrors.push(String(err)));
+  page.on('requestfailed', (req) =>
+    failedRequests.push(`${req.url()} :: ${req.failure()?.errorText}`),
+  );
+
+  const snapshot = () => page.evaluate(() => window.__ASHEN_DEBUG__?.getSnapshot() ?? null);
+  const waitFor = async (predicate, timeoutMs, interval = 40) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const value = await snapshot();
+      if (value && predicate(value)) return value;
+      await sleep(interval);
+    }
+    return null;
+  };
+  const shot = async (name) => page.screenshot({ path: path.join(artifacts, name) });
+
+  // ------------------------------------------------------------------ load
+  await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+  const ready = await waitFor((s) => s.ready, 60000, 100);
+  check('页面启动、场景初始化完成', Boolean(ready), ready ? `assets=${ready.assets}` : 'timeout');
+  if (!ready) {
+    await shot('error.png');
+    throw new Error('Game did not become ready');
+  }
+  report.measurements.environment = {
+    gpu: ready.renderer.gpu,
+    webglVersion: ready.renderer.webglVersion,
+    pixelRatio: ready.renderer.pixelRatio,
+    drawingBuffer: `${ready.renderer.width}x${ready.renderer.height}`,
+    stats: ready.stats,
+    sceneObjects: ready.objects,
+    assets: ready.assets,
+  };
+  console.log(
+    `INFO  GPU: ${ready.renderer.gpu} | ${ready.renderer.webglVersion} | ${ready.renderer.width}x${ready.renderer.height}`,
+  );
+  console.log(`INFO  world stats: ${JSON.stringify(ready.stats)}`);
+
+  await sleep(1000);
+  await shot('01-initial.png');
+
+  // ----------------------------------------------------------- idle FPS
+  // Let the adaptive-resolution controller and shader compilation settle.
+  await sleep(8000);
+  let snap = await snapshot();
+  const idleStats = fpsStats(snap.frameSamples.slice(-120));
+  report.measurements.idle = {
+    fps: idleStats,
+    ringFps: fpsStats(snap.frameSamples),
+    drawCalls: snap.telemetry.drawCalls,
+    triangles: snap.telemetry.triangles,
+    renderScale: snap.renderer.renderScale,
+    pixelRatio: snap.renderer.pixelRatio,
+    camera: snap.camera,
+  };
+  console.log(
+    `INFO  idle: ${JSON.stringify(idleStats)} scale=${snap.renderer.renderScale} drawCalls=${snap.telemetry.drawCalls} tris=${snap.telemetry.triangles}`,
+  );
+  check('场景持续渲染（帧时间样本 > 60）', idleStats.samples >= 60, `samples=${idleStats.samples}`);
+  await shot('01b-settled.png');
+
+  // ----------------------------------------------------------- WASD move
+  const startPos = { ...snap.player };
+  await page.keyboard.down('KeyW');
+  await sleep(600);
+  const midRun = await snapshot();
+  await sleep(600);
+  await shot('02-run.png');
+  await page.keyboard.up('KeyW');
+  await sleep(350);
+  snap = await snapshot();
+  const movedW = Math.hypot(snap.player.x - startPos.x, snap.player.z - startPos.z);
+  check('WASD 移动生效（按住 W）', movedW > 2.5, `displacement=${movedW.toFixed(2)}m`);
+  check('移动时进入 run 状态', midRun.player.state === 'run', `state=${midRun.player.state}`);
+  check('停止输入后回到 idle 状态', snap.player.state === 'idle', `state=${snap.player.state}`);
+
+  // ----------------------------------------------------------- right click move
+  const beforeClick = snap.player;
+  await page.mouse.move(720 + 120, 450 + 70);
+  await page.mouse.click(720 + 120, 450 + 70, { button: 'right' });
+  const targetSnap = await waitFor((s) => s.pendingMoveTarget !== null, 1500);
+  check(
+    '右键点击生成地面移动目标',
+    Boolean(targetSnap),
+    targetSnap ? JSON.stringify(targetSnap.pendingMoveTarget) : 'no target',
+  );
+  await sleep(1600);
+  snap = await snapshot();
+  const movedClick = Math.hypot(snap.player.x - beforeClick.x, snap.player.z - beforeClick.z);
+  check('右键点地移动生效', movedClick > 1.2, `displacement=${movedClick.toFixed(2)}m`);
+  const arrived = await waitFor((s) => s.pendingMoveTarget === null, 4000);
+  check('到达目标后移动指令清除', Boolean(arrived), arrived ? 'target cleared' : 'still walking');
+
+  // ----------------------------------------------------------- attack
+  // Aim at the upper-left of the player, opposite to the click-to-move
+  // direction, so the facing change is unambiguous.
+  await page.mouse.move(720 - 300, 450 - 120);
+  await sleep(120);
+  const beforeAttackYaw = (await snapshot()).telemetry.yaw;
+  await page.mouse.down({ button: 'left' });
+  const attacking = await waitFor((s) => s.player.state === 'attack', 800, 20);
+  check('左键触发 attack 状态', Boolean(attacking), attacking ? 'attack started' : 'no attack');
+  await sleep(110);
+  await shot('03-attack.png');
+  await sleep(80);
+  const afterStrike = await snapshot();
+  await page.mouse.up({ button: 'left' });
+  report.measurements.attack = {
+    beforeYaw: beforeAttackYaw,
+    afterYaw: afterStrike.telemetry.yaw,
+    attackReady: afterStrike.telemetry.attackReady,
+  };
+  check(
+    '攻击朝向随鼠标光标改变',
+    Math.abs(afterStrike.telemetry.yaw - beforeAttackYaw) > 0.08,
+    `yaw ${beforeAttackYaw.toFixed(2)} → ${afterStrike.telemetry.yaw.toFixed(2)}`,
+  );
+  await sleep(700);
+  snap = await snapshot();
+  check('攻击结束并恢复 idle', snap.player.state === 'idle', `state=${snap.player.state}`);
+
+  // ----------------------------------------------------------- dodge
+  await page.mouse.move(720, 450);
+  await sleep(100);
+  const beforeDodge = await snapshot();
+  await page.keyboard.press('Space');
+  const dodging = await waitFor((s) => s.player.state === 'dodge', 800, 15);
+  check('空格触发 dodge 状态', Boolean(dodging), dodging ? 'dodge started' : 'no dodge');
+  const dodgeVitals = dodging ? dodging.vitals : null;
+  check(
+    '闪避消耗耐力',
+    dodgeVitals ? dodgeVitals.stamina <= beforeDodge.vitals.stamina - 20 : false,
+    dodgeVitals
+      ? `stamina ${beforeDodge.vitals.stamina.toFixed(1)} → ${dodgeVitals.stamina.toFixed(1)}`
+      : 'n/a',
+  );
+  check(
+    '闪避进入冷却',
+    dodgeVitals ? dodgeVitals.dodgeReady < 0.85 : false,
+    dodgeVitals ? `dodgeReady=${dodgeVitals.dodgeReady.toFixed(2)}` : 'n/a',
+  );
+  if (dodging) {
+    report.measurements.dodge = {
+      staminaBefore: +beforeDodge.vitals.stamina.toFixed(1),
+      staminaDuring: dodgeVitals ? +dodgeVitals.stamina.toFixed(1) : null,
+      dodgeReadyDuring: dodgeVitals ? +dodgeVitals.dodgeReady.toFixed(2) : null,
+    };
+    await sleep(60);
+    await shot('04-dodge.png');
+  }
+  await sleep(700);
+  snap = await snapshot();
+  const dodgeDist = Math.hypot(
+    snap.player.x - beforeDodge.player.x,
+    snap.player.z - beforeDodge.player.z,
+  );
+  check('闪避产生位移（约 6.2m）', dodgeDist > 4.2, `distance=${dodgeDist.toFixed(2)}m`);
+  check(
+    '闪避后耐力开始恢复',
+    dodgeVitals ? snap.vitals.stamina > dodgeVitals.stamina + 2 : false,
+    dodgeVitals ? `${dodgeVitals.stamina.toFixed(1)} → ${snap.vitals.stamina.toFixed(1)}` : 'n/a',
+  );
+
+  // ----------------------------------------------------------- camera zoom & rotation
+  const camBefore = (await snapshot()).camera;
+  await page.mouse.wheel(0, -700);
+  await sleep(800);
+  const camZoomed = (await snapshot()).camera;
+  check(
+    '滚轮缩放改变镜头距离',
+    camZoomed.distance < camBefore.distance - 1.5,
+    `${camBefore.distance.toFixed(1)}m → ${camZoomed.distance.toFixed(1)}m`,
+  );
+  await page.mouse.wheel(0, 1000);
+  await sleep(700);
+
+  const yawBeforeRot = (await snapshot()).camera.yaw;
+  await page.keyboard.down('KeyC');
+  await sleep(450);
+  await page.keyboard.up('KeyC');
+  const yawAfterRot = (await snapshot()).camera.yaw;
+  check(
+    'Z/C 旋转镜头',
+    Math.abs(yawAfterRot - yawBeforeRot) > 0.15,
+    `${yawBeforeRot.toFixed(2)} → ${yawAfterRot.toFixed(2)} rad`,
+  );
+  await page.keyboard.down('KeyC');
+  await sleep(1900);
+  await page.keyboard.up('KeyC');
+  await sleep(300);
+  const yawClamped = (await snapshot()).camera.yaw;
+  const maxYaw = Math.PI / 4 + (24 * Math.PI) / 180;
+  check(
+    '镜头旋转角度被限制',
+    yawClamped <= maxYaw + 0.02,
+    `yaw=${yawClamped.toFixed(3)} ≤ limit ${maxYaw.toFixed(3)}`,
+  );
+
+  // ----------------------------------------------------------- moving FPS
+  await page.keyboard.down('KeyW');
+  await sleep(3600);
+  snap = await snapshot();
+  await page.keyboard.up('KeyW');
+  const moveStats = fpsStats(snap.frameSamples.slice(-120));
+  report.measurements.moving = {
+    fps: moveStats,
+    ringFps: fpsStats(snap.frameSamples),
+    drawCalls: snap.telemetry.drawCalls,
+    triangles: snap.telemetry.triangles,
+    renderScale: snap.renderer.renderScale,
+  };
+  console.log(
+    `INFO  moving: ${JSON.stringify(moveStats)} scale=${snap.renderer.renderScale} drawCalls=${snap.telemetry.drawCalls} tris=${snap.telemetry.triangles}`,
+  );
+  await sleep(400);
+  await shot('05-after-run.png');
+
+  // ----------------------------------------------------------- UI wiring via screenshot text (level: DOM)
+  const hudText = await page.locator('.hud').innerText();
+  check(
+    'HUD 已渲染（生命/技能/小地图）',
+    hudText.includes('灰烬之森') && hudText.includes('裂空斩') && hudText.includes('影步'),
+    '',
+  );
+  const perfVisible = await page.locator('.perf').isVisible();
+  await page.keyboard.press('F3');
+  await sleep(150);
+  const perfHidden = !(await page.locator('.perf').count());
+  await page.keyboard.press('F3');
+  await sleep(150);
+  const perfBack = await page.locator('.perf').isVisible();
+  check(
+    'F3 切换性能面板',
+    perfVisible && perfHidden && perfBack,
+    `visible=${perfVisible} hidden=${perfHidden} back=${perfBack}`,
+  );
+
+  // ----------------------------------------------------------- combat (fresh page)
+  await page.close();
+  const combatPage = await context.newPage();
+  combatPage.on('console', (msg) => {
+    const type = msg.type();
+    if (type === 'error') consoleErrors.push(`[combat] ${msg.text()}`);
+    else if (type === 'warning') consoleWarnings.push(`[combat] ${msg.text()}`);
+  });
+  combatPage.on('pageerror', (err) => pageErrors.push(`[combat] ${String(err)}`));
+  combatPage.on('requestfailed', (req) =>
+    failedRequests.push(`[combat] ${req.url()} :: ${req.failure()?.errorText}`),
+  );
+  const cSnap = () => combatPage.evaluate(() => window.__ASHEN_DEBUG__?.getSnapshot() ?? null);
+  const cWaitFor = async (predicate, timeoutMs, interval = 40) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const value = await cSnap();
+      if (value && predicate(value)) return value;
+      await sleep(interval);
+    }
+    return null;
+  };
+  const cToScreen = (x, y, z) =>
+    combatPage.evaluate(([a, b, c]) => window.__ASHEN_DEBUG__.worldToScreen(a, b, c), [x, y, z]);
+  const cClamp = (pt) => ({
+    x: Math.max(30, Math.min(1410, pt.x)),
+    y: Math.max(30, Math.min(870, pt.y)),
+  });
+
+  await combatPage.goto(BASE_URL, { waitUntil: 'domcontentloaded' });
+  const cReady = await cWaitFor((s) => s.ready, 60000, 100);
+  check('战斗会话启动完成', Boolean(cReady), '');
+  await sleep(900);
+  let cs = await cSnap();
+  const wraithCount = cs.enemies.filter((e) => e.kind === 'wraith').length;
+  const bruteCount = cs.enemies.filter((e) => e.kind === 'brute').length;
+  check(
+    '敌人已生成（8 个，含游魂与巨怪）',
+    cs.enemies.length === 8 && wraithCount > 0 && bruteCount > 0,
+    `wraith=${wraithCount} brute=${bruteCount}`,
+  );
+  await combatPage.screenshot({ path: path.join(artifacts, '07-combat-spawn.png') });
+
+  const nearestTarget = (snap, preferBrute = false) => {
+    const alive = snap.enemies.filter((e) => e.alive);
+    if (!alive.length) return null;
+    alive.sort(
+      (a, b) =>
+        Math.hypot(a.x - snap.player.x, a.z - snap.player.z) -
+        Math.hypot(b.x - snap.player.x, b.z - snap.player.z),
+    );
+    if (preferBrute) {
+      const brute = alive.find((e) => e.kind === 'brute');
+      if (brute) return brute;
+    }
+    return alive[0];
+  };
+  const approach = async (preferBrute, maxMs) => {
+    const start = Date.now();
+    while (Date.now() - start < maxMs) {
+      cs = await cSnap();
+      if (cs.player.state === 'dead') return;
+      const target = nearestTarget(cs, preferBrute && !cs.enemies.some((e) => e.aggro));
+      if (!target) return;
+      const dist = Math.hypot(target.x - cs.player.x, target.z - cs.player.z);
+      if (dist < 2.6) return;
+      const pt = await cToScreen(target.x, target.y + 1.0, target.z);
+      if (pt) {
+        const p = cClamp(pt);
+        await combatPage.mouse.click(p.x, p.y, { button: 'right' });
+      }
+      await sleep(360);
+    }
+  };
+
+  // --- Approach the nearest wraith and fight until a kill -------------------
+  await approach(false, 14000);
+  const killsBefore = (await cSnap()).kills;
+  await combatPage.mouse.down({ button: 'left' });
+  let fightShot = false;
+  const fightStart = Date.now();
+  while (Date.now() - fightStart < 16000) {
+    cs = await cSnap();
+    if (cs.kills > killsBefore || cs.player.state === 'dead') break;
+    const target = nearestTarget(cs);
+    if (!target) break;
+    const pt = await cToScreen(target.x, target.y + 1.0, target.z);
+    if (pt) {
+      const p = cClamp(pt);
+      await combatPage.mouse.move(p.x, p.y);
+    }
+    if (!fightShot && cs.combat.hitsDealt > 0) {
+      await sleep(50);
+      await combatPage.screenshot({ path: path.join(artifacts, '08-combat-fight.png') });
+      fightShot = true;
+    }
+    await sleep(70);
+  }
+  await combatPage.mouse.up({ button: 'left' });
+  cs = await cSnap();
+  check('左键挥砍命中敌人并造成伤害', cs.combat.hitsDealt > 0, `hitsDealt=${cs.combat.hitsDealt}`);
+  check('击杀敌人（击杀计数增加）', cs.kills > killsBefore, `kills ${killsBefore} → ${cs.kills}`);
+
+  // --- Stand next to an enemy, take damage, drink a potion, then die --------
+  let tookDamage = cs.combat.hitsTaken > 0;
+  let potionOk = false;
+  let diedOk = false;
+  let respawnOk = false;
+  if (cs.player.state !== 'dead') {
+    await approach(false, 9000);
+    const hitSnap = await cWaitFor(
+      (s) => s.vitals.health < s.telemetry.maxHealth || s.player.state === 'dead',
+      14000,
+      40,
+    );
+    tookDamage = Boolean(hitSnap) || tookDamage;
+    let hitsTakenSeen = hitSnap ? hitSnap.combat.hitsTaken : cs.combat.hitsTaken;
+    if (hitSnap && hitSnap.player.state !== 'dead') {
+      const hpBefore = hitSnap.vitals.health;
+      const potionsBefore = hitSnap.vitals.potions;
+      await combatPage.keyboard.press('KeyQ');
+      const healed = await cWaitFor(
+        (s) => s.vitals.potions === potionsBefore - 1 && s.vitals.health > hpBefore,
+        1500,
+        25,
+      );
+      potionOk = Boolean(healed);
+      check(
+        'Q 余烬药剂回复生命并扣减次数',
+        potionOk,
+        healed
+          ? `hp ${hpBefore.toFixed(1)} → ${healed.vitals.health.toFixed(1)}, potions ${potionsBefore} → ${healed.vitals.potions}`
+          : 'potion not applied',
+      );
+    }
+    const deadSnap = await cWaitFor((s) => s.player.state === 'dead', 45000, 60);
+    diedOk = Boolean(deadSnap);
+    if (deadSnap) hitsTakenSeen = deadSnap.combat.hitsTaken;
+    check('敌人攻击对玩家造成伤害', tookDamage, `hitsTaken=${hitsTakenSeen}`);
+  } else {
+    diedOk = true;
+    check('敌人攻击对玩家造成伤害', tookDamage, `hitsTaken=${cs.combat.hitsTaken}`);
+  }
+  check('生命归零后进入死亡状态', diedOk, '');
+  if (diedOk) {
+    await sleep(700);
+    const deathOverlay = await combatPage
+      .locator('.death')
+      .isVisible()
+      .catch(() => false);
+    check('死亡界面显示（含重生按钮）', deathOverlay, '');
+    await combatPage.screenshot({ path: path.join(artifacts, '09-death.png') });
+    const beforeRespawn = await cSnap();
+    await combatPage.keyboard.down('KeyR');
+    await sleep(180);
+    await combatPage.keyboard.up('KeyR');
+    const revived = await cWaitFor(
+      (s) => s.player.state !== 'dead' && s.vitals.health >= 99,
+      4000,
+      40,
+    );
+    respawnOk = Boolean(revived);
+    check(
+      '按 R 在营地重生（满血满药剂）',
+      respawnOk,
+      revived
+        ? `hp=${revived.vitals.health.toFixed(0)} potions=${revived.vitals.potions} pos=(${revived.player.x.toFixed(1)}, ${revived.player.z.toFixed(1)})`
+        : 'respawn failed',
+    );
+    if (revived) {
+      const distSpawn = Math.hypot(revived.player.x + 14, revived.player.z - 8);
+      check('重生位置回到营地出生点', distSpawn < 3, `distance=${distSpawn.toFixed(2)}m`);
+      check(
+        '重生恢复全部药剂',
+        revived.vitals.potions === revived.telemetry.maxPotions,
+        `${revived.vitals.potions}/${revived.telemetry.maxPotions}`,
+      );
+      await sleep(350);
+      const overlayGone = !(await combatPage.locator('.death').count());
+      check('重生后死亡界面关闭', overlayGone, '');
+      await combatPage.screenshot({ path: path.join(artifacts, '10-respawn.png') });
+    }
+    report.measurements.combat = {
+      kills: beforeRespawn.kills,
+      hitsDealt: beforeRespawn.combat.hitsDealt,
+      hitsTaken: beforeRespawn.combat.hitsTaken,
+      dodges: beforeRespawn.combat.dodges,
+      died: diedOk,
+      revived: respawnOk,
+      potionUsed: potionOk,
+    };
+  }
+  const hudText2 = await combatPage
+    .locator('.hud')
+    .innerText()
+    .catch(() => '');
+  check(
+    'HUD 显示余烬药剂与击杀/存敌',
+    hudText2.includes('余烬药剂') && hudText2.includes('击杀'),
+    '',
+  );
+  await sleep(300);
+  await combatPage.close();
+
+  // ------------------------------------------------- uncapped render throughput
+  // Second browser with vsync disabled: measures raw frame cost independent of
+  // this machine's rAF cadence (e.g. a 30 Hz-capped test display). The main
+  // browser is closed first so two WebGL contexts do not compete for the GPU.
+  await browser.close();
+  browser = null;
+  let perfBrowser = null;
+  try {
+    perfBrowser = await chromium.launch({
+      executablePath: CHROME,
+      headless,
+      args: [
+        '--disable-background-timer-throttling',
+        '--disable-backgrounding-occluded-windows',
+        '--disable-renderer-backgrounding',
+        '--disable-gpu-vsync',
+        '--disable-frame-rate-limit',
+        '--window-size=1440,900',
+        ...(headless
+          ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']
+          : []),
+      ],
+    });
+    const perfContext = await perfBrowser.newContext({
+      viewport: { width: 1440, height: 900 },
+      deviceScaleFactor: 1,
+    });
+    const perfPage = await perfContext.newPage();
+    perfPage.on('pageerror', (err) => pageErrors.push(`[perf] ${String(err)}`));
+    const rafStats = (target, frames) =>
+      target.evaluate(
+        (count) =>
+          new Promise((resolve) => {
+            const times = [];
+            let last = performance.now();
+            const tick = (now) => {
+              times.push(now - last);
+              last = now;
+              if (times.length < count) {
+                requestAnimationFrame(tick);
+              } else {
+                const sorted = [...times].sort((a, b) => a - b);
+                const sum = times.reduce((a, b) => a + b, 0);
+                const avgMs = sum / times.length;
+                resolve({
+                  fps: +(1000 / avgMs).toFixed(1),
+                  avgMs: +avgMs.toFixed(2),
+                  medianMs: +sorted[Math.floor(count / 2)].toFixed(2),
+                  p95Ms: +sorted[Math.floor(count * 0.95)].toFixed(2),
+                  samples: count,
+                });
+              }
+            };
+            requestAnimationFrame(tick);
+          }),
+        frames,
+      );
+    const uncapped = {};
+    for (const scale of ['1', '0.8']) {
+      await perfPage.goto(`${BASE_URL}?renderScale=${scale}`, { waitUntil: 'domcontentloaded' });
+      const ok = await perfPage.evaluate(async () => {
+        const start = Date.now();
+        while (Date.now() - start < 60000) {
+          const snap = window.__ASHEN_DEBUG__?.getSnapshot();
+          if (snap?.ready) return true;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return false;
+      });
+      if (!ok) {
+        uncapped[scale] = { error: 'not ready' };
+        continue;
+      }
+      await sleep(1500);
+      const idle = await rafStats(perfPage, 150);
+      const snapIdle = await perfPage.evaluate(() => window.__ASHEN_DEBUG__.getSnapshot());
+      await perfPage.keyboard.down('KeyW');
+      await sleep(500);
+      const moving = await rafStats(perfPage, 150);
+      await perfPage.keyboard.up('KeyW');
+      const snapMove = await perfPage.evaluate(() => window.__ASHEN_DEBUG__.getSnapshot());
+      uncapped[scale] = {
+        idle,
+        moving,
+        drawCalls: snapMove.telemetry.drawCalls,
+        triangles: snapMove.telemetry.triangles,
+        buffer: `${snapIdle.renderer.width}x${snapIdle.renderer.height}`,
+        gpu: snapIdle.renderer.gpu,
+      };
+      console.log(
+        `INFO  uncapped scale=${scale}: idle ${idle.fps}fps (${idle.avgMs}ms) · moving ${moving.fps}fps (${moving.avgMs}ms) · dc=${snapMove.telemetry.drawCalls} tris=${snapMove.telemetry.triangles}`,
+      );
+    }
+    report.measurements.uncapped = uncapped;
+    check(
+      '完成无垂直同步渲染吞吐剖析（原生 + 0.8 缩放）',
+      Boolean(uncapped['1']?.idle && uncapped['0.8']?.idle),
+      `native idle=${uncapped['1']?.idle?.fps ?? 'n/a'}fps, 0.8 idle=${uncapped['0.8']?.idle?.fps ?? 'n/a'}fps`,
+    );
+    await perfPage.screenshot({ path: path.join(artifacts, '06-scale-0.8.png') });
+  } catch (error) {
+    console.log('WARN  uncapped perf probe failed:', String(error));
+    report.measurements.uncapped = { error: String(error) };
+  } finally {
+    try {
+      await perfBrowser?.close();
+    } catch {
+      // ignore
+    }
+  }
+
+  // ----------------------------------------------------------- console health
+  check('浏览器控制台无 error', consoleErrors.length === 0, consoleErrors.slice(0, 3).join(' | '));
+  check('页面无未捕获异常', pageErrors.length === 0, pageErrors.slice(0, 3).join(' | '));
+  check('无失败的网络请求', failedRequests.length === 0, failedRequests.slice(0, 3).join(' | '));
+
+  report.console = { errors: consoleErrors, warnings: consoleWarnings, pageErrors, failedRequests };
+  report.finalStats = ready.stats;
+  report.finishedAt = new Date().toISOString();
+} catch (error) {
+  console.error('VERIFY ERROR:', error);
+  report.error = String(error?.stack ?? error);
+  exitCode = 1;
+} finally {
+  try {
+    await browser?.close();
+  } catch {
+    // ignore
+  }
+  server.kill('SIGTERM');
+  const failed = checks.filter((c) => !c.ok);
+  if (failed.length > 0) exitCode = 1;
+  report.passed = checks.filter((c) => c.ok).length;
+  report.failed = failed.length;
+  try {
+    await mkdir(artifacts, { recursive: true });
+    await writeFile(path.join(artifacts, 'verify-report.json'), JSON.stringify(report, null, 2));
+    if (report.console && report.console.warnings.length > 0) {
+      console.log(`WARN  console warnings: ${report.console.warnings.length}`);
+    }
+  } catch {
+    // ignore
+  }
+  console.log(`\nRESULT: ${report.passed} passed, ${report.failed} failed`);
+  process.exit(exitCode);
+}
