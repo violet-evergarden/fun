@@ -30,6 +30,10 @@ const initialTelemetry = (): Telemetry => ({
   wading: false,
   state: 'idle',
   moveTarget: null,
+  path: [],
+  embers: 0,
+  loot: [],
+  audioMuted: false,
 });
 
 /**

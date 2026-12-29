@@ -37,6 +37,11 @@ const lowHealth = computed(() => store.healthRatio < 0.35);
         <div class="stamina__ticks"></div>
       </div>
     </div>
+    <div class="embers" aria-label="余烬">
+      <span class="embers__icon" aria-hidden="true"></span>
+      <span class="embers__label">余烬</span>
+      <span class="embers__value">{{ store.telemetry.embers }}</span>
+    </div>
   </div>
 </template>
 
@@ -204,5 +209,39 @@ const lowHealth = computed(() => store.healthRatio < 0.35);
     rgba(0, 0, 0, 0.65) 24px
   );
   pointer-events: none;
+}
+
+.embers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px 4px 10px;
+  background: linear-gradient(90deg, rgba(16, 12, 8, 0.82) 0%, rgba(10, 8, 6, 0.35) 100%);
+  border: 1px solid rgba(200, 164, 92, 0.35);
+  border-radius: 2px;
+  font-family: var(--font-ui);
+  text-shadow: 0 1px 3px #000;
+}
+
+.embers__icon {
+  width: 10px;
+  height: 10px;
+  transform: rotate(45deg);
+  background: linear-gradient(135deg, #ffe2a6 0%, #ff9a3d 55%, #c8521e 100%);
+  box-shadow: 0 0 10px rgba(255, 150, 60, 0.75);
+}
+
+.embers__label {
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  color: var(--parchment-dim);
+}
+
+.embers__value {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffd994;
+  letter-spacing: 0.04em;
 }
 </style>

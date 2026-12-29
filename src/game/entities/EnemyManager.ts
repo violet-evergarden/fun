@@ -224,12 +224,7 @@ export class EnemyManager {
 
   private handleEnemyDied(enemy: Enemy): void {
     this.kills += 1;
-    this.onEnemyDied?.(
-      enemy.position.x,
-      enemy.position.y,
-      enemy.position.z,
-      enemy.kind,
-    );
+    this.onEnemyDied?.(enemy.position.x, enemy.position.y, enemy.position.z, enemy.kind);
     this.effects.spawnDeathBurst(
       enemy.position.x,
       enemy.position.y + 1.2 * enemy.stats.scale,

@@ -43,6 +43,8 @@ onMounted(async () => {
         store.togglePerf();
       } else if (event.code === 'KeyH') {
         store.toggleHelp();
+      } else if (event.code === 'KeyM') {
+        game?.toggleAudioMute();
       }
     },
     { signal: keyAbort.signal },

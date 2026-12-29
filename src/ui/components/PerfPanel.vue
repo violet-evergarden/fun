@@ -55,6 +55,10 @@ const coordText = computed(
       <dd>{{ coordText }}</dd>
       <dt>击杀 / 存敌</dt>
       <dd>{{ store.telemetry.kills }} / {{ store.telemetry.enemies.length }}</dd>
+      <dt>余烬 / 掉落</dt>
+      <dd>{{ store.telemetry.embers }} / {{ store.telemetry.loot.length }}</dd>
+      <dt>音效</dt>
+      <dd>{{ store.telemetry.audioMuted ? '静音 (M)' : '开启 (M)' }}</dd>
       <template v-if="stats">
         <dt>树木（实例）</dt>
         <dd>{{ stats.trees }}</dd>

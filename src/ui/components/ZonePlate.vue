@@ -5,13 +5,14 @@ const store = useGameStore();
 
 const controls: { keys: string; label: string }[] = [
   { keys: 'W A S D', label: '移动（镜头相对）' },
-  { keys: '右键', label: '点击地面移动' },
+  { keys: '右键', label: '点击地面移动（A* 寻路）' },
   { keys: '左键', label: '朝光标方向挥砍' },
   { keys: '空格', label: '影步闪避（0.24s 无敌帧）' },
   { keys: 'Q', label: '饮下余烬药剂（回复 45 生命）' },
   { keys: '滚轮', label: '缩放镜头' },
   { keys: 'Z / C · 中键拖动', label: '旋转镜头（角度受限）' },
   { keys: 'R', label: '倒下后重返营地' },
+  { keys: 'M', label: '音效开关（程序化合成）' },
   { keys: 'H / F3', label: '切换操作提示 / 性能面板' },
 ];
 </script>

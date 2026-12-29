@@ -418,6 +418,42 @@ try {
     `wraith=${wraithCount} brute=${bruteCount}`,
   );
   await combatPage.screenshot({ path: path.join(artifacts, '07-combat-spawn.png') });
+  const audioInitial = cs.audio;
+  check(
+    '首次交互前音频保持未解锁',
+    audioInitial.state === 'none' && audioInitial.muted === false,
+    `state=${audioInitial.state}`,
+  );
+
+  // --- A* click-to-move path, markers and arrival ---------------------------
+  const navStartSnap = await cSnap();
+  const navStart = { x: navStartSnap.player.x, z: navStartSnap.player.z };
+  await combatPage.mouse.click(720 + 200, 450 - 90, { button: 'right' });
+  await sleep(220);
+  const navSnap = await cSnap();
+  const navTarget = navSnap.telemetry.moveTarget;
+  check(
+    '右键点击生成 A* 路径（含路径指示器数据）',
+    navSnap.path.length >= 1 && navTarget !== null,
+    navSnap.path.length ? `waypoints=${navSnap.path.length}` : 'no path',
+  );
+  await combatPage.screenshot({ path: path.join(artifacts, '07a-path.png') });
+  const navArrivedSnap = await cWaitFor((s) => s.telemetry.moveTarget === null, 10000, 80);
+  const navEnd = await cSnap();
+  const navDist = navTarget
+    ? Math.hypot(navEnd.player.x - navTarget.x, navEnd.player.z - navTarget.z)
+    : Infinity;
+  check(
+    '沿路径到达点击目标',
+    Boolean(navArrivedSnap) && navDist < 1.2,
+    `dist=${navDist.toFixed(2)}m moved=${Math.hypot(navEnd.player.x - navStart.x, navEnd.player.z - navStart.z).toFixed(2)}m`,
+  );
+  const audioAfterClick = navSnap.audio;
+  check(
+    '首次交互后音频上下文解锁',
+    audioAfterClick.state !== 'none',
+    `state=${audioAfterClick.state}`,
+  );
 
   const nearestTarget = (snap, preferBrute = false) => {
     const alive = snap.enemies.filter((e) => e.alive);
@@ -478,6 +514,20 @@ try {
   cs = await cSnap();
   check('左键挥砍命中敌人并造成伤害', cs.combat.hitsDealt > 0, `hitsDealt=${cs.combat.hitsDealt}`);
   check('击杀敌人（击杀计数增加）', cs.kills > killsBefore, `kills ${killsBefore} → ${cs.kills}`);
+  const lootAtKill = cs.loot.length;
+  check(
+    '击杀敌人掉落战利品（余烬 / 药剂）',
+    lootAtKill > 0,
+    `drops=${lootAtKill} (${cs.loot.map((l) => l.kind).join(',')})`,
+  );
+  await sleep(140);
+  await combatPage.screenshot({ path: path.join(artifacts, '08a-loot.png') });
+  const emberCollected = await cWaitFor((s) => s.vitals.embers > 0, 5000, 60);
+  check(
+    '掉落被磁吸收集（余烬计数增加）',
+    Boolean(emberCollected),
+    emberCollected ? `embers=${emberCollected.vitals.embers}` : 'not collected',
+  );
 
   // --- Stand next to an enemy, take damage, drink a potion, then die --------
   let tookDamage = cs.combat.hitsTaken > 0;
@@ -486,11 +536,26 @@ try {
   let respawnOk = false;
   if (cs.player.state !== 'dead') {
     await approach(false, 9000);
-    const hitSnap = await cWaitFor(
-      (s) => s.vitals.health < s.telemetry.maxHealth || s.player.state === 'dead',
-      14000,
-      40,
-    );
+    let hitSnap = null;
+    let telegraphSeen = false;
+    const hitWaitStart = Date.now();
+    while (Date.now() - hitWaitStart < 14000) {
+      const probe = await cSnap();
+      if (
+        !telegraphSeen &&
+        probe.telegraphs > 0 &&
+        probe.enemies.some((e) => e.state === 'windup')
+      ) {
+        telegraphSeen = true;
+        await combatPage.screenshot({ path: path.join(artifacts, '08b-telegraph.png') });
+      }
+      if (probe.vitals.health < probe.telemetry.maxHealth || probe.player.state === 'dead') {
+        hitSnap = probe;
+        break;
+      }
+      await sleep(35);
+    }
+    check('敌人前摇显示地面攻击预警圈', telegraphSeen, '');
     tookDamage = Boolean(hitSnap) || tookDamage;
     let hitsTakenSeen = hitSnap ? hitSnap.combat.hitsTaken : cs.combat.hitsTaken;
     if (hitSnap && hitSnap.player.state !== 'dead') {
@@ -568,13 +633,28 @@ try {
       potionUsed: potionOk,
     };
   }
+  const muteBefore = (await cSnap()).audio.muted;
+  await combatPage.keyboard.press('KeyM');
+  await sleep(220);
+  const mutedState = (await cSnap()).audio;
+  await combatPage.keyboard.press('KeyM');
+  await sleep(220);
+  const unmutedState = (await cSnap()).audio;
+  check(
+    'M 切换音效静音并恢复',
+    muteBefore === false && mutedState.muted === true && unmutedState.muted === false,
+    `muted ${muteBefore} → ${mutedState.muted} → ${unmutedState.muted}`,
+  );
   const hudText2 = await combatPage
     .locator('.hud')
     .innerText()
     .catch(() => '');
   check(
-    'HUD 显示余烬药剂与击杀/存敌',
-    hudText2.includes('余烬药剂') && hudText2.includes('击杀'),
+    'HUD 显示余烬药剂、余烬计数、击杀与音效',
+    hudText2.includes('余烬药剂') &&
+      hudText2.includes('击杀') &&
+      hudText2.includes('余烬') &&
+      hudText2.includes('音效'),
     '',
   );
   await sleep(300);

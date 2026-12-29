@@ -43,11 +43,7 @@ export class AudioManager {
   toggleMute(): boolean {
     this.muted = !this.muted;
     if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(
-        this.muted ? 0 : MASTER_VOLUME,
-        this.ctx.currentTime,
-        0.04,
-      );
+      this.master.gain.setTargetAtTime(this.muted ? 0 : MASTER_VOLUME, this.ctx.currentTime, 0.04);
     }
     return this.muted;
   }

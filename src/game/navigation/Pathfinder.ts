@@ -210,10 +210,16 @@ export class Pathfinder {
         const left = pos * 2 + 1;
         const right = left + 1;
         let smallest = pos;
-        if (left < this.heapSize && this.fScore[this.heap[left]] < this.fScore[this.heap[smallest]]) {
+        if (
+          left < this.heapSize &&
+          this.fScore[this.heap[left]] < this.fScore[this.heap[smallest]]
+        ) {
           smallest = left;
         }
-        if (right < this.heapSize && this.fScore[this.heap[right]] < this.fScore[this.heap[smallest]]) {
+        if (
+          right < this.heapSize &&
+          this.fScore[this.heap[right]] < this.fScore[this.heap[smallest]]
+        ) {
           smallest = right;
         }
         if (smallest === pos) break;

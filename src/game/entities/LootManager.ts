@@ -137,7 +137,7 @@ export class LootManager implements GameSystem {
   private spawn(kind: LootKind, value: number, x: number, z: number, spread = 1): boolean {
     const slot = this.drops.find((d) => !d.active);
     if (!slot) return false;
-    let mesh: THREE.Mesh | null = null;
+    let mesh: THREE.Mesh;
     if (kind === 'ember') {
       const idx = this.emberFree.pop();
       if (idx === undefined) return false;
@@ -308,4 +308,3 @@ export class LootManager implements GameSystem {
     for (const mesh of this.potionMeshes) mesh.removeFromParent();
   }
 }
-

@@ -45,9 +45,9 @@ const TELEGRAPH_FRAGMENT = /* glsl */ `
     float border = max(max(side, outer), inner);
     // Fill sweeps outward as the windup completes.
     float fill = 1.0 - smoothstep(uProgress - 0.025, uProgress + 0.025, vPolar.y);
-    float alpha = (border * 0.8 + fill * 0.2 + uFlash * 0.9) * uFade;
+    float alpha = (border * 0.95 + fill * 0.3 + uFlash * 1.0) * uFade;
     if (alpha < 0.008) discard;
-    vec3 color = uColor * (1.0 + uFlash * 1.8 + border * 0.6);
+    vec3 color = uColor * (1.15 + uFlash * 1.8 + border * 0.75);
     gl_FragColor = vec4(color, clamp(alpha, 0.0, 1.0));
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -123,6 +123,7 @@ export class TelegraphPool {
           },
           transparent: true,
           depthWrite: false,
+          depthTest: false,
           side: THREE.DoubleSide,
           blending: THREE.AdditiveBlending,
           fog: false,
@@ -132,7 +133,8 @@ export class TelegraphPool {
       mesh.name = 'Telegraph';
       mesh.visible = false;
       mesh.frustumCulled = false;
-      mesh.renderOrder = 3;
+      // Depth test is off so dense grass never hides the warning decal.
+      mesh.renderOrder = 7;
       mesh.matrixAutoUpdate = false;
       scene.add(mesh);
       this.slots.push({
@@ -224,8 +226,8 @@ export class TelegraphPool {
         }
         continue;
       }
-      slot.fade = Math.min(1, slot.fade + dt * 12);
-      u.uFade.value = slot.fade * 0.9;
+      slot.fade = Math.min(1, slot.fade + dt * 22);
+      u.uFade.value = slot.fade * 0.95;
       u.uProgress.value = clamp(slot.age / Math.max(0.05, slot.duration), 0, 1);
       if (slot.age >= slot.duration + 0.08) {
         slot.active = false;

@@ -172,6 +172,39 @@ function draw(): void {
   ctx.closePath();
   ctx.fill();
 
+  // Remaining A* path (dashed ember line) from the player to the destination.
+  if (t.path.length > 0) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 198, 122, 0.85)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    for (const wp of t.path) {
+      const [wx, wy] = toMap(wp.x, wp.z);
+      ctx.lineTo(wx, wy);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const dest = t.path[t.path.length - 1];
+    const [dx, dy] = toMap(dest.x, dest.z);
+    ctx.strokeStyle = '#ffd694';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(dx, dy, 3.2, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Loot drops: ember shards gold, potion refills green.
+  for (const drop of t.loot) {
+    const [lx, ly] = toMap(drop.x, drop.z);
+    ctx.fillStyle = drop.kind === 'potion' ? '#9fe08a' : '#ffcf70';
+    ctx.beginPath();
+    ctx.arc(lx, ly, drop.kind === 'potion' ? 2.3 : 1.7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
   // Hostile creatures: red dots, brighter when aggroed.
   for (const enemy of t.enemies) {
     const [ex, ey] = toMap(enemy.x, enemy.z);
