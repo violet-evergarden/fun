@@ -13,6 +13,10 @@ let keyAbort: AbortController | null = null;
 let stopRespawnWatch: (() => void) | null = null;
 let stopUpgradeWatch: (() => void) | null = null;
 let stopShrineCloseWatch: (() => void) | null = null;
+let stopEquipWatch: (() => void) | null = null;
+let stopUnequipWatch: (() => void) | null = null;
+let stopSalvageWatch: (() => void) | null = null;
+let stopInventoryCloseWatch: (() => void) | null = null;
 
 declare global {
   interface Window {
@@ -45,6 +49,28 @@ onMounted(async () => {
     () => store.shrineCloseRequest,
     () => game?.closeShrine(),
   );
+  stopEquipWatch = watch(
+    () => store.equipRequest,
+    (request) => {
+      if (request) game?.equipItem(request.index);
+    },
+  );
+  stopUnequipWatch = watch(
+    () => store.unequipRequest,
+    (request) => {
+      if (request) game?.unequipItem(request.slot);
+    },
+  );
+  stopSalvageWatch = watch(
+    () => store.salvageRequest,
+    (request) => {
+      if (request) game?.salvageItem(request.index);
+    },
+  );
+  stopInventoryCloseWatch = watch(
+    () => store.inventoryCloseRequest,
+    () => game?.closeInventory(),
+  );
 
   keyAbort = new AbortController();
   window.addEventListener(
@@ -72,6 +98,14 @@ onBeforeUnmount(() => {
   stopUpgradeWatch = null;
   stopShrineCloseWatch?.();
   stopShrineCloseWatch = null;
+  stopEquipWatch?.();
+  stopEquipWatch = null;
+  stopUnequipWatch?.();
+  stopUnequipWatch = null;
+  stopSalvageWatch?.();
+  stopSalvageWatch = null;
+  stopInventoryCloseWatch?.();
+  stopInventoryCloseWatch = null;
   keyAbort?.abort();
   keyAbort = null;
   game?.dispose();

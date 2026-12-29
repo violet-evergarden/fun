@@ -1,6 +1,6 @@
 /** Pure combat rules & enemy tuning shared by gameplay, tests and UI. */
 
-export type EnemyKind = 'wraith' | 'brute' | 'acolyte';
+export type EnemyKind = 'wraith' | 'brute' | 'acolyte' | 'warden';
 
 export type DamageResult = 'hit' | 'dodged' | 'ignored';
 
@@ -35,6 +35,14 @@ export interface EnemyStats {
   keepDistance: number;
   minDistance: number;
   projectileSpeed: number;
+  /** Bosses interleave a spread volley of projectiles with their melee slam. */
+  volley: boolean;
+  volleyRange: number;
+  volleyCount: number;
+  volleySpreadRad: number;
+  volleyCooldown: number;
+  volleyDamage: number;
+  volleySpeed: number;
 }
 
 export const ENEMY_STATS: Record<EnemyKind, EnemyStats> = {
@@ -61,6 +69,13 @@ export const ENEMY_STATS: Record<EnemyKind, EnemyStats> = {
     keepDistance: 0,
     minDistance: 0,
     projectileSpeed: 0,
+    volley: false,
+    volleyRange: 0,
+    volleyCount: 1,
+    volleySpreadRad: 0,
+    volleyCooldown: 0,
+    volleyDamage: 0,
+    volleySpeed: 0,
   },
   brute: {
     kind: 'brute',
@@ -85,6 +100,13 @@ export const ENEMY_STATS: Record<EnemyKind, EnemyStats> = {
     keepDistance: 0,
     minDistance: 0,
     projectileSpeed: 0,
+    volley: false,
+    volleyRange: 0,
+    volleyCount: 1,
+    volleySpreadRad: 0,
+    volleyCooldown: 0,
+    volleyDamage: 0,
+    volleySpeed: 0,
   },
   acolyte: {
     kind: 'acolyte',
@@ -109,6 +131,44 @@ export const ENEMY_STATS: Record<EnemyKind, EnemyStats> = {
     keepDistance: 6.5,
     minDistance: 4.0,
     projectileSpeed: 11.5,
+    volley: false,
+    volleyRange: 0,
+    volleyCount: 1,
+    volleySpreadRad: 0,
+    volleyCooldown: 0,
+    volleyDamage: 0,
+    volleySpeed: 0,
+  },
+  warden: {
+    kind: 'warden',
+    name: '烬冠守卫',
+    maxHp: 520,
+    moveSpeed: 3.2,
+    aggroRadius: 16,
+    leashRadius: 42,
+    attackRange: 3.7,
+    attackHitRange: 4.4,
+    attackHalfAngleDeg: 180,
+    damage: 24,
+    windupTime: 1.0,
+    recoverTime: 0.9,
+    hitstunTime: 0.05,
+    radius: 0.85,
+    halfHeight: 1.0,
+    scale: 1.75,
+    knockbackScale: 0.6,
+    respawnTime: 30,
+    ranged: false,
+    keepDistance: 0,
+    minDistance: 0,
+    projectileSpeed: 0,
+    volley: true,
+    volleyRange: 13,
+    volleyCount: 3,
+    volleySpreadRad: 0.28,
+    volleyCooldown: 6.5,
+    volleyDamage: 14,
+    volleySpeed: 10.5,
   },
 };
 

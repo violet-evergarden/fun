@@ -21,6 +21,7 @@ export class InputManager {
   private potionQueued = false;
   private interactQueued = false;
   private cancelQueued = false;
+  private inventoryQueued = false;
   private rightClickQueued = false;
   private readonly rightClickNdc: Ndc2D = { x: 0, y: 0 };
   private wheelDelta = 0;
@@ -61,6 +62,8 @@ export class InputManager {
       this.interactQueued = true;
     } else if (event.code === 'Escape' && !event.repeat) {
       this.cancelQueued = true;
+    } else if (event.code === 'KeyI' && !event.repeat) {
+      this.inventoryQueued = true;
     }
   };
 
@@ -162,6 +165,12 @@ export class InputManager {
   consumeCancel(): boolean {
     const queued = this.cancelQueued;
     this.cancelQueued = false;
+    return queued;
+  }
+
+  consumeInventory(): boolean {
+    const queued = this.inventoryQueued;
+    this.inventoryQueued = false;
     return queued;
   }
 

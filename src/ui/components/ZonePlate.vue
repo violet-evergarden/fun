@@ -13,6 +13,7 @@ const controls: { keys: string; label: string }[] = [
   { keys: 'Z / C · 中键拖动', label: '旋转镜头（角度受限）' },
   { keys: 'R', label: '倒下后重返营地' },
   { keys: 'E', label: '在灰烬祭坛旁开启强化面板' },
+  { keys: 'I', label: '打开背包与装备栏' },
   { keys: 'M', label: '音效开关（程序化合成）' },
   { keys: 'H / F3', label: '切换操作提示 / 性能面板' },
 ];

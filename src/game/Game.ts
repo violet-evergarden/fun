@@ -30,9 +30,11 @@ import { LootManager } from './entities/LootManager';
 import { AudioManager } from './audio/AudioManager';
 import { Pathfinder } from './navigation/Pathfinder';
 import { PathMarkers } from './navigation/PathMarkers';
-import { RUINS_CENTER } from './world/Layout';
+import { BOSS_ARENA, RUINS_CENTER } from './world/Layout';
 import { Shrine } from './world/Shrine';
 import type { UpgradeId } from './progression/Upgrades';
+import type { ItemSlot } from './items/ItemTypes';
+import { loadSave, writeSave, type SaveStorage } from './progression/SaveData';
 
 const FIXED_DT = 1 / 60;
 const MAX_FIXED_STEPS = 5;
@@ -73,7 +75,13 @@ export class Game {
   private shrine!: Shrine;
   private shrineOpen = false;
   private shrineNear = false;
+  private inventoryOpen = false;
   private lastPathVersion = -1;
+  private saveDirty = false;
+  private saveTimer = 0;
+  private lastSaveOk = true;
+  private totalKills = 0;
+  private storage: SaveStorage | null = null;
   private systems: GameSystem[] = [];
 
   private readonly resizeAbort = new AbortController();
@@ -184,6 +192,20 @@ export class Game {
         Math.PI / 4,
       );
 
+      // --- Restore persistent progress (localStorage) ----------------------
+      const storage = this.getStorage();
+      const save = storage ? loadSave(storage) : null;
+      if (save) {
+        this.player.controller.applyProgress({
+          embers: save.embers,
+          upgrades: save.upgrades,
+          equipment: save.equipment,
+          inventory: save.inventory,
+        });
+        this.totalKills = save.totalKills;
+        if (save.muted && !this.audio.isMuted) this.audio.toggleMute();
+      }
+
       // --- Loot & enemies --------------------------------------------------
       this.loot = new LootManager({
         scene: this.scene,
@@ -193,6 +215,24 @@ export class Game {
         onPickup: (kind, text, x, y, z) => {
           this.effects.spawnDamageText(x, y, z, text, kind === 'potion' ? 'heal' : 'enemy');
           this.audio.playPickup(kind);
+        },
+        onItemPickup: (item, x, y, z) => {
+          const kind =
+            item.rarity === 'rare'
+              ? 'item-rare'
+              : item.rarity === 'magic'
+                ? 'item-magic'
+                : 'item-common';
+          this.effects.spawnDamageText(x, y, z, item.name, kind);
+          this.audio.playPickup('item');
+          this.emitCombat({
+            kind: 'item-picked',
+            text: item.name,
+            rarity: item.rarity,
+            x,
+            z,
+          });
+          this.markSaveDirty();
         },
       });
       this.enemies = new EnemyManager({
@@ -209,7 +249,10 @@ export class Game {
         onEnemySwing: () => this.audio.playEnemySwing(),
         onCast: () => this.audio.playCast(),
         onProjectileBurst: () => this.audio.playFireHit(),
-        onEnemyDied: (x, _y, z, kind) => this.loot.spawnEnemyLoot(kind, x, z),
+        onEnemyDied: (x, _y, z, kind) => {
+          if (kind === 'warden') this.loot.spawnBossLoot(x, z);
+          else this.loot.spawnEnemyLoot(kind, x, z);
+        },
       });
 
       this.systems = [
@@ -302,15 +345,125 @@ export class Game {
 
   /** Combat event fan-out: local audio reactions + UI notification. */
   private emitCombat(event: CombatEvent): void {
-    if (event.kind === 'player-hit') this.audio.playPlayerHit();
-    else if (event.kind === 'enemy-killed') this.audio.playEnemyDeath();
-    else if (event.kind === 'player-respawn') this.audio.playRespawn();
+    if (event.kind === 'player-hit') {
+      this.audio.playPlayerHit();
+    } else if (event.kind === 'enemy-killed') {
+      this.audio.playEnemyDeath();
+      this.totalKills += 1;
+      this.markSaveDirty();
+    } else if (event.kind === 'boss-killed') {
+      this.audio.playBossDeath();
+      this.totalKills += 1;
+      this.markSaveDirty();
+    } else if (event.kind === 'player-respawn') {
+      this.audio.playRespawn();
+    }
     this.callbacks.onCombat?.(event);
   }
 
   /** Toggle procedural audio (M key or UI). */
   toggleAudioMute(): boolean {
-    return this.audio ? this.audio.toggleMute() : false;
+    const muted = this.audio ? this.audio.toggleMute() : false;
+    this.markSaveDirty();
+    return muted;
+  }
+
+  // --- Inventory & save ------------------------------------------------------
+
+  private getStorage(): SaveStorage | null {
+    if (this.storage) return this.storage;
+    try {
+      this.storage = window.localStorage as SaveStorage;
+      return this.storage;
+    } catch {
+      return null;
+    }
+  }
+
+  private markSaveDirty(): void {
+    this.saveDirty = true;
+    this.saveTimer = 0;
+  }
+
+  private flushSave(): void {
+    if (!this.player) {
+      this.saveDirty = false;
+      return;
+    }
+    const storage = this.getStorage();
+    if (!storage) {
+      this.saveDirty = false;
+      this.lastSaveOk = false;
+      return;
+    }
+    const c = this.player.controller;
+    const ok = writeSave(storage, {
+      version: 1,
+      embers: c.embers,
+      upgrades: { ...c.upgradeLevels },
+      equipment: { weapon: c.equipment.weapon, armor: c.equipment.armor, charm: c.equipment.charm },
+      inventory: c.inventory.map((item) => ({
+        ...item,
+        affixes: item.affixes.map((affix) => ({ ...affix })),
+      })),
+      muted: this.audio.isMuted,
+      totalKills: this.totalKills,
+    });
+    this.lastSaveOk = ok;
+    this.saveDirty = false;
+  }
+
+  private setInventoryOpen(open: boolean): void {
+    if (this.inventoryOpen === open) return;
+    this.inventoryOpen = open;
+    if (open) {
+      this.player.controller.cancelPath();
+      this.accumulator = 0;
+    }
+  }
+
+  /** Close the inventory panel (I / Escape / UI button). */
+  closeInventory(): void {
+    this.setInventoryOpen(false);
+  }
+
+  /** Equip an item from the pack (UI button). */
+  equipItem(index: number): boolean {
+    if (!this.player || this.shrineOpen) return false;
+    const ok = this.player.controller.equipItem(index);
+    if (ok) {
+      this.audio.playPickup('item');
+      this.markSaveDirty();
+    } else {
+      this.audio.playDenied();
+    }
+    return ok;
+  }
+
+  /** Move an equipped item back into the pack. */
+  unequipItem(slot: ItemSlot): boolean {
+    if (!this.player || this.shrineOpen) return false;
+    const ok = this.player.controller.unequipItem(slot);
+    if (ok) {
+      this.audio.playPickup('item');
+      this.markSaveDirty();
+    } else {
+      this.audio.playDenied();
+    }
+    return ok;
+  }
+
+  /** Salvage a pack item into embers; returns the embers gained. */
+  salvageItem(index: number): number | null {
+    if (!this.player || this.shrineOpen) return null;
+    const value = this.player.controller.salvageItem(index);
+    if (value !== null) {
+      this.audio.playPickup('ember');
+      this.markSaveDirty();
+    } else {
+      this.audio.playDenied();
+    }
+    return value;
   }
 
   private setShrineOpen(open: boolean): void {
@@ -333,6 +486,7 @@ export class Game {
     const result = this.player.controller.purchaseUpgrade(id);
     if (result.ok) {
       this.audio.playUpgrade();
+      this.markSaveDirty();
       this.effects.spawnDamageText(
         this.shrine.x,
         this.field.heightAt(this.shrine.x, this.shrine.z) + 3.5,
@@ -451,13 +605,22 @@ export class Game {
 
     const controller = this.player.controller;
 
-    // --- Shrine interaction (E opens/closes, Escape closes) ----------------
-    if (this.input.consumeCancel() && this.shrineOpen) this.setShrineOpen(false);
+    // --- Modal interactions (E shrine, I inventory, Escape closes) ---------
+    if (this.input.consumeCancel()) {
+      if (this.inventoryOpen) this.setInventoryOpen(false);
+      else if (this.shrineOpen) this.setShrineOpen(false);
+    }
+    if (this.input.consumeInventory()) {
+      if (this.inventoryOpen) this.setInventoryOpen(false);
+      else if (!this.shrineOpen && controller.state !== 'dead') this.setInventoryOpen(true);
+    }
     if (this.input.consumeInteract()) {
       if (this.shrineOpen) this.setShrineOpen(false);
-      else if (this.shrineNear && controller.state !== 'dead') this.setShrineOpen(true);
+      else if (!this.inventoryOpen && this.shrineNear && controller.state !== 'dead') {
+        this.setShrineOpen(true);
+      }
     }
-    const paused = this.shrineOpen;
+    const paused = this.shrineOpen || this.inventoryOpen;
 
     // --- Frame-level camera & pointer input --------------------------------
     if (!paused) {
@@ -529,6 +692,10 @@ export class Game {
     // --- Telemetry & adaptive quality --------------------------------------
     this.recordFrame(rawDt);
     this.updateAdaptiveQuality(dt);
+    if (this.saveDirty) {
+      this.saveTimer += dt;
+      if (this.saveTimer >= 0.3) this.flushSave();
+    }
     this.telemetryTimer -= dt;
     if (this.telemetryTimer <= 0) {
       this.telemetryTimer = 0.1;
@@ -593,6 +760,10 @@ export class Game {
       shrineNear: this.shrineNear,
       shrineOpen: this.shrineOpen,
       upgrades: { ...c.upgradeLevels },
+      equipment: { weapon: c.equipment.weapon, armor: c.equipment.armor, charm: c.equipment.charm },
+      inventory: c.inventory.slice(),
+      inventoryOpen: this.inventoryOpen,
+      boss: this.enemies.bossTelemetry(),
     };
     this.lastTelemetry = telemetry;
     this.callbacks.onTelemetry(telemetry);
@@ -610,6 +781,7 @@ export class Game {
       rocks: this.vegetation.rockSummary,
       ruins: this.ruins.summary,
       shrine: { x: this.shrine.x, z: this.shrine.z },
+      bossArena: { x: BOSS_ARENA.x, z: BOSS_ARENA.z, radius: BOSS_ARENA.radius },
       stats: { ...this.vegetation.stats },
     };
   }
@@ -704,6 +876,25 @@ export class Game {
       },
       upgrades: c ? { ...c.upgradeLevels } : { edge: 0, vigor: 0, swiftness: 0, alchemy: 0 },
       projectiles: this.enemies ? this.enemies.activeProjectileCount() : 0,
+      equipment: c
+        ? { weapon: c.equipment.weapon, armor: c.equipment.armor, charm: c.equipment.charm }
+        : {},
+      inventory: c ? c.inventory.slice() : [],
+      inventoryOpen: this.inventoryOpen,
+      boss: this.enemies ? this.enemies.bossTelemetry() : null,
+      modifiers: c
+        ? c.getModifierSummary()
+        : {
+            damageMultiplier: 1,
+            critChance: 0.2,
+            critMultiplier: 1.7,
+            maxHealth: 100,
+            damageReduction: 0,
+            potionHeal: 45,
+            dodgeCooldown: 0.85,
+            maxPotions: 3,
+          },
+      saved: this.lastSaveOk && !this.saveDirty,
       frameSamples: samples,
       pendingMoveTarget: c?.moveTarget ? { x: c.moveTarget.x, z: c.moveTarget.z } : null,
       objects: {
@@ -723,6 +914,7 @@ export class Game {
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.rafId = 0;
     this.resizeAbort.abort();
+    if (this.saveDirty) this.flushSave();
     this.input?.dispose();
     for (let i = this.systems.length - 1; i >= 0; i -= 1) {
       this.systems[i].dispose();

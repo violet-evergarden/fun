@@ -7,6 +7,8 @@ import SkillBar from './SkillBar.vue';
 import Minimap from './Minimap.vue';
 import DeathOverlay from './DeathOverlay.vue';
 import ShrineModal from './ShrineModal.vue';
+import InventoryModal from './InventoryModal.vue';
+import BossBar from './BossBar.vue';
 
 const store = useGameStore();
 </script>
@@ -50,6 +52,17 @@ const store = useGameStore();
     </Transition>
     <DeathOverlay v-if="store.telemetry.state === 'dead'" />
     <ShrineModal v-if="store.telemetry.shrineOpen" />
+    <InventoryModal v-if="store.telemetry.inventoryOpen" />
+    <BossBar />
+    <div
+      v-if="store.bossBannerKey > 0"
+      :key="store.bossBannerKey"
+      class="hud__banner"
+      aria-live="polite"
+    >
+      <span class="hud__banner-sub">EMBER WARDEN SLAIN</span>
+      <span class="hud__banner-title">烬冠守卫已被讨伐</span>
+    </div>
   </div>
 </template>
 
@@ -147,6 +160,65 @@ const store = useGameStore();
   font-size: 11px;
   color: #ffd994;
   letter-spacing: 0.03em;
+}
+
+.hud__banner {
+  position: absolute;
+  left: 50%;
+  top: 15%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 44px 13px;
+  background: linear-gradient(
+    90deg,
+    rgba(12, 8, 6, 0) 0%,
+    rgba(30, 16, 8, 0.72) 22%,
+    rgba(30, 16, 8, 0.72) 78%,
+    rgba(12, 8, 6, 0) 100%
+  );
+  border-top: 1px solid rgba(255, 178, 92, 0.5);
+  border-bottom: 1px solid rgba(255, 178, 92, 0.5);
+  text-align: center;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.9);
+  animation: hud-banner 4s ease forwards;
+}
+
+.hud__banner-sub {
+  font-family: var(--font-ui);
+  font-size: 9px;
+  letter-spacing: 0.52em;
+  color: rgba(255, 190, 110, 0.78);
+}
+
+.hud__banner-title {
+  font-family: var(--font-display);
+  font-size: 26px;
+  letter-spacing: 0.3em;
+  text-indent: 0.3em;
+  color: #ffe2ad;
+  text-shadow:
+    0 3px 16px rgba(0, 0, 0, 0.9),
+    0 0 30px rgba(255, 140, 60, 0.55);
+}
+
+@keyframes hud-banner {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -8px) scale(0.97);
+  }
+  10% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  78% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 .shrine-prompt-enter-active,

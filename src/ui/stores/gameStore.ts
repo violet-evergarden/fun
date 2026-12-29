@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref, shallowRef } from 'vue';
 import type { CombatEvent, Telemetry, WorldSummary } from '@/game/core/GameTypes';
 import type { UpgradeId } from '@/game/progression/Upgrades';
+import type { ItemSlot } from '@/game/items/ItemTypes';
 
 export type GameStatus = 'loading' | 'ready' | 'error';
 
@@ -38,6 +39,10 @@ const initialTelemetry = (): Telemetry => ({
   shrineNear: false,
   shrineOpen: false,
   upgrades: { edge: 0, vigor: 0, swiftness: 0, alchemy: 0 },
+  equipment: {},
+  inventory: [],
+  inventoryOpen: false,
+  boss: null,
 });
 
 /**
@@ -59,6 +64,13 @@ export const useGameStore = defineStore('game', () => {
   const upgradeRequest = ref<{ id: UpgradeId; nonce: number } | null>(null);
   /** Increments when the player asks to close the shrine panel. */
   const shrineCloseRequest = ref(0);
+  /** Item/inventory UI requests forwarded to Game by App.vue. */
+  const equipRequest = ref<{ index: number; nonce: number } | null>(null);
+  const unequipRequest = ref<{ slot: ItemSlot; nonce: number } | null>(null);
+  const salvageRequest = ref<{ index: number; nonce: number } | null>(null);
+  const inventoryCloseRequest = ref(0);
+  /** Increments when the boss dies; drives the victory banner. */
+  const bossBannerKey = ref(0);
 
   const healthRatio = computed(() =>
     Math.max(0, Math.min(1, telemetry.value.health / Math.max(1, telemetry.value.maxHealth))),
@@ -79,6 +91,8 @@ export const useGameStore = defineStore('game', () => {
   function applyCombat(event: CombatEvent): void {
     if (event.kind === 'player-hit' || event.kind === 'player-death') {
       damageFlash.value += 1;
+    } else if (event.kind === 'boss-killed') {
+      bossBannerKey.value += 1;
     }
   }
 
@@ -92,6 +106,22 @@ export const useGameStore = defineStore('game', () => {
 
   function requestCloseShrine(): void {
     shrineCloseRequest.value += 1;
+  }
+
+  function requestEquip(index: number): void {
+    equipRequest.value = { index, nonce: (equipRequest.value?.nonce ?? 0) + 1 };
+  }
+
+  function requestUnequip(slot: ItemSlot): void {
+    unequipRequest.value = { slot, nonce: (unequipRequest.value?.nonce ?? 0) + 1 };
+  }
+
+  function requestSalvage(index: number): void {
+    salvageRequest.value = { index, nonce: (salvageRequest.value?.nonce ?? 0) + 1 };
+  }
+
+  function requestCloseInventory(): void {
+    inventoryCloseRequest.value += 1;
   }
 
   function setError(message: string): void {
@@ -118,6 +148,11 @@ export const useGameStore = defineStore('game', () => {
     respawnRequest,
     upgradeRequest,
     shrineCloseRequest,
+    equipRequest,
+    unequipRequest,
+    salvageRequest,
+    inventoryCloseRequest,
+    bossBannerKey,
     healthRatio,
     staminaRatio,
     applyWorld,
@@ -126,6 +161,10 @@ export const useGameStore = defineStore('game', () => {
     requestRespawn,
     requestUpgrade,
     requestCloseShrine,
+    requestEquip,
+    requestUnequip,
+    requestSalvage,
+    requestCloseInventory,
     setError,
     togglePerf,
     toggleHelp,

@@ -77,6 +77,15 @@ describe('TerrainField', () => {
     expect(Math.abs(field.heightAt(cx - 3, cz - 2.5) - base)).toBeLessThan(0.05);
   });
 
+  it('flattens an open clearing for the boss arena', () => {
+    const cx = -30;
+    const cz = -10;
+    const base = field.heightAt(cx, cz);
+    expect(base).toBeCloseTo(field.bossArenaHeight, 2);
+    expect(Math.abs(field.heightAt(cx + 6, cz - 3) - base)).toBeLessThan(0.06);
+    expect(Math.abs(field.heightAt(cx - 4, cz + 5) - base)).toBeLessThan(0.06);
+  });
+
   it('raises mountains at the world edge', () => {
     expect(field.heightAt(0, 78)).toBeGreaterThan(15);
     expect(field.heightAt(-78, 0)).toBeGreaterThan(15);

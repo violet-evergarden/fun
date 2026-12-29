@@ -6,6 +6,7 @@ import { fbm2D, mulberry32 } from '../core/Noise';
 import type { TerrainField } from './TerrainField';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import {
+  BOSS_ARENA,
   GRASS_LOD_FAR,
   GRASS_LOD_NEAR,
   PLAYABLE_RADIUS,
@@ -88,6 +89,10 @@ interface InstanceItem {
   tiltX: number;
   tiltZ: number;
   tint: THREE.Color;
+}
+
+function inBossArena(x: number, z: number): boolean {
+  return Math.hypot(x - BOSS_ARENA.x, z - BOSS_ARENA.z) < BOSS_ARENA.radius + 1.6;
 }
 
 const scratchPos = new THREE.Vector3();
@@ -249,6 +254,7 @@ export class Vegetation implements GameSystem {
 
           if (Math.hypot(x, z) > PLAYABLE_RADIUS - 1) continue;
           if (Math.hypot(x - field.spawnX, z - field.spawnZ) < 11) continue;
+          if (inBossArena(x, z)) continue;
           if (Math.hypot(x - RUINS_CENTER.x, z - RUINS_CENTER.z) < RUINS_CLEAR_RADIUS) continue;
           const h = field.heightAt(x, z);
           if (h < 0.7 || h > 14.5) continue;
@@ -377,6 +383,7 @@ export class Vegetation implements GameSystem {
 
       if (Math.hypot(x, z) > PLAYABLE_RADIUS - 2) continue;
       if (Math.hypot(x - field.spawnX, z - field.spawnZ) < 4) continue;
+      if (inBossArena(x, z)) continue;
       if (Math.hypot(x - RUINS_CENTER.x, z - RUINS_CENTER.z) < 4.5) continue;
       const h = field.heightAt(x, z);
       if (h < 0.12 || h > 13) continue;
@@ -531,6 +538,7 @@ export class Vegetation implements GameSystem {
       const tintRoll = rng();
       if (Math.hypot(x, z) > PLAYABLE_RADIUS - 3) continue;
       if (Math.hypot(x - field.spawnX, z - field.spawnZ) < 5) continue;
+      if (inBossArena(x, z)) continue;
       if (Math.hypot(x - RUINS_CENTER.x, z - RUINS_CENTER.z) < 4.5) continue;
       const h = field.heightAt(x, z);
       if (h < 0.75 || h > 13.5) continue;
@@ -570,6 +578,11 @@ export class Vegetation implements GameSystem {
       const tintRoll = rng();
       if (Math.hypot(x, z) > PLAYABLE_RADIUS - 1) continue;
       if (Math.hypot(x - field.spawnX, z - field.spawnZ) < 2.2) continue;
+      if (
+        inBossArena(x, z) &&
+        Math.hypot(x - BOSS_ARENA.x, z - BOSS_ARENA.z) < BOSS_ARENA.radius - 2
+      )
+        continue;
       const h = field.heightAt(x, z);
       if (h < 0.55 || h > 14.5) continue;
       if (field.slopeAt(x, z) < 0.83) continue;

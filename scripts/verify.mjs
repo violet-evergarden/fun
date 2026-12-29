@@ -413,10 +413,15 @@ try {
   const wraithCount = cs.enemies.filter((e) => e.kind === 'wraith').length;
   const bruteCount = cs.enemies.filter((e) => e.kind === 'brute').length;
   const acolyteCount = cs.enemies.filter((e) => e.kind === 'acolyte').length;
+  const wardenCount = cs.enemies.filter((e) => e.kind === 'warden').length;
   check(
-    '敌人已生成（10 个，含游魂 / 巨怪 / 烬火祭司）',
-    cs.enemies.length === 10 && wraithCount > 0 && bruteCount > 0 && acolyteCount === 2,
-    `wraith=${wraithCount} brute=${bruteCount} acolyte=${acolyteCount}`,
+    '敌人已生成（11 个，含游魂 / 巨怪 / 祭司 / 烬冠守卫）',
+    cs.enemies.length === 11 &&
+      wraithCount > 0 &&
+      bruteCount > 0 &&
+      acolyteCount === 2 &&
+      wardenCount === 1,
+    `wraith=${wraithCount} brute=${bruteCount} acolyte=${acolyteCount} warden=${wardenCount}`,
   );
   await combatPage.screenshot({ path: path.join(artifacts, '07-combat-spawn.png') });
   const audioInitial = cs.audio;
@@ -516,9 +521,10 @@ try {
   check('左键挥砍命中敌人并造成伤害', cs.combat.hitsDealt > 0, `hitsDealt=${cs.combat.hitsDealt}`);
   check('击杀敌人（击杀计数增加）', cs.kills > killsBefore, `kills ${killsBefore} → ${cs.kills}`);
   const lootAtKill = cs.loot.length;
+  const itemDropsAtKill = cs.loot.filter((l) => l.kind === 'item').length;
   check(
-    '击杀敌人掉落战利品（余烬 / 药剂）',
-    lootAtKill > 0,
+    '击杀敌人掉落战利品（余烬 / 药剂 / 装备）',
+    lootAtKill > 0 && itemDropsAtKill >= 1,
     `drops=${lootAtKill} (${cs.loot.map((l) => l.kind).join(',')})`,
   );
   await sleep(140);
@@ -526,11 +532,12 @@ try {
   const emberCollected = await cWaitFor((s) => s.vitals.embers > 0, 5000, 60);
   // Walk over any remaining shards so we hold enough embers for the shrine.
   const lootWalkStart = Date.now();
-  while (Date.now() - lootWalkStart < 4500) {
+  while (Date.now() - lootWalkStart < 6500) {
     const lootSnap = await cSnap();
-    if (lootSnap.loot.length === 0 || lootSnap.vitals.embers >= 4) break;
     if (lootSnap.player.state === 'dead') break;
-    const drop = lootSnap.loot[0];
+    const itemLoot = lootSnap.loot.filter((l) => l.kind === 'item');
+    if (itemLoot.length === 0 && (lootSnap.loot.length === 0 || lootSnap.vitals.embers >= 4)) break;
+    const drop = itemLoot[0] ?? lootSnap.loot[0];
     const pt = await cToScreen(drop.x, lootSnap.player.y + 0.5, drop.z);
     if (pt) {
       const p = cClamp(pt);
@@ -550,6 +557,76 @@ try {
     embersAfterLoot >= 2,
     `embers=${embersAfterLoot}, remaining loot=${cs.loot.length}`,
   );
+
+  // --- Equipment drop → inventory panel → equip / unequip ------------------
+  cs = await cSnap();
+  const pickedItem = cs.inventory[0] ?? null;
+  check(
+    '装备掉落拾取进入背包',
+    cs.inventory.length >= 1 && pickedItem !== null && typeof pickedItem.name === 'string',
+    pickedItem ? `${pickedItem.name} (${pickedItem.slot}/${pickedItem.rarity})` : 'inventory empty',
+  );
+  if (pickedItem) {
+    await combatPage.keyboard.press('KeyI');
+    const invOpen = await cWaitFor((s) => s.inventoryOpen === true, 1500, 30);
+    await sleep(180);
+    const invVisible = await combatPage
+      .locator('.inventory-modal')
+      .isVisible()
+      .catch(() => false);
+    check('按 I 打开背包与装备栏', Boolean(invOpen) && invVisible, '');
+    await combatPage.screenshot({ path: path.join(artifacts, '09a-inventory.png') });
+    const invPauseB = (await cSnap()).player;
+    await combatPage.keyboard.down('KeyW');
+    await sleep(360);
+    await combatPage.keyboard.up('KeyW');
+    const invPauseA = (await cSnap()).player;
+    const invMoved = Math.hypot(invPauseA.x - invPauseB.x, invPauseA.z - invPauseB.z);
+    check('背包面板打开时世界暂停（移动无效）', invMoved < 0.05, `moved=${invMoved.toFixed(3)}m`);
+    const modsBefore = (await cSnap()).modifiers;
+    await combatPage.locator('.pack__btn--equip').first().click();
+    const equipped = await cWaitFor(
+      (s) =>
+        s.equipment[pickedItem.slot] !== null && s.inventory.length === cs.inventory.length - 1,
+      2000,
+      30,
+    );
+    check(
+      '在背包中点击装备到对应槽位',
+      Boolean(equipped) && equipped.equipment[pickedItem.slot]?.id === pickedItem.id,
+      equipped
+        ? `slot=${pickedItem.slot} item=${equipped.equipment[pickedItem.slot]?.name}`
+        : 'equip failed',
+    );
+    const modsAfter = (await cSnap()).modifiers;
+    const modChanged = Object.keys(modsBefore).some(
+      (key) => Math.abs((modsAfter[key] ?? 0) - (modsBefore[key] ?? 0)) > 1e-6,
+    );
+    check(
+      '装备后战斗属性即时生效',
+      Boolean(equipped) && modChanged,
+      `damage=${modsBefore.damageMultiplier.toFixed(2)}→${modsAfter.damageMultiplier.toFixed(2)} maxHp=${modsBefore.maxHealth}→${modsAfter.maxHealth} crit=${modsBefore.critChance.toFixed(2)}→${modsAfter.critChance.toFixed(2)} reduction=${modsBefore.damageReduction.toFixed(2)}→${modsAfter.damageReduction.toFixed(2)}`,
+    );
+    await combatPage.locator('.slot__unequip').first().click();
+    const unequipped = await cWaitFor(
+      (s) => s.equipment[pickedItem.slot] === null && s.inventory.length === cs.inventory.length,
+      2000,
+      30,
+    );
+    check('卸下装备回到背包', Boolean(unequipped), '');
+    await combatPage.locator('.pack__btn--equip').first().click();
+    const reEquipped = await cWaitFor(
+      (s) => s.equipment[pickedItem.slot]?.id === pickedItem.id,
+      2000,
+      30,
+    );
+    check('重新装备物品', Boolean(reEquipped), '');
+    await combatPage.locator('.inventory-modal__close').click();
+    const invClosed = await cWaitFor((s) => s.inventoryOpen === false, 2000, 30);
+    await sleep(220);
+    const invGone = !(await combatPage.locator('.inventory-modal').count());
+    check('关闭背包面板恢复探索', Boolean(invClosed) && invGone, '');
+  }
 
   // --- Stand next to an enemy, take damage, drink a potion, then die --------
   let tookDamage = cs.combat.hitsTaken > 0;
@@ -695,7 +772,8 @@ try {
   );
   await combatPage.screenshot({ path: path.join(artifacts, '11-shrine-prompt.png') });
   await combatPage.keyboard.press('KeyE');
-  const modalOpen = await cWaitFor((s) => s.shrine.open === true, 1200, 30);
+  const modalOpen = await cWaitFor((s) => s.shrine.open === true, 1500, 30);
+  await sleep(180);
   const modalVisible = await combatPage
     .locator('.shrine-modal')
     .isVisible()
@@ -742,6 +820,43 @@ try {
     embersAtShrine: embersBefore,
     edgeLevel: bought ? bought.upgrades.edge : 0,
     embersAfterPurchase: bought ? bought.vitals.embers : embersBefore,
+  };
+
+  // --- Local save: wait for autosave flush, reload, verify persistence ------
+  const flushed = await cWaitFor((s) => s.saved === true, 2500, 50);
+  const beforeReload = await cSnap();
+  const savedSlot = pickedItem ? pickedItem.slot : null;
+  const savedItemId = savedSlot ? (beforeReload.equipment[savedSlot]?.id ?? null) : null;
+  check('进度自动写入本地存档', Boolean(flushed), '');
+  await sleep(200);
+  await combatPage.reload({ waitUntil: 'domcontentloaded' });
+  const reloadedReady = await cWaitFor((s) => s.ready, 60000, 100);
+  await sleep(500);
+  const afterReload = await cSnap();
+  check('刷新页面后世界重新载入', Boolean(reloadedReady), '');
+  check(
+    '刷新后恢复祭坛升级与余烬',
+    afterReload.upgrades.edge === beforeReload.upgrades.edge &&
+      afterReload.vitals.embers === beforeReload.vitals.embers,
+    `edge=${afterReload.upgrades.edge} embers=${afterReload.vitals.embers} (before: edge=${beforeReload.upgrades.edge}, embers=${beforeReload.vitals.embers})`,
+  );
+  check(
+    '刷新后恢复已装备物品与战斗属性',
+    savedSlot !== null &&
+      savedItemId !== null &&
+      afterReload.equipment[savedSlot]?.id === savedItemId &&
+      afterReload.modifiers.maxHealth === beforeReload.modifiers.maxHealth &&
+      Math.abs(afterReload.modifiers.damageMultiplier - beforeReload.modifiers.damageMultiplier) <
+        1e-6,
+    savedSlot
+      ? `slot=${savedSlot} item=${afterReload.equipment[savedSlot]?.name} dmg=${afterReload.modifiers.damageMultiplier.toFixed(3)} maxHp=${afterReload.modifiers.maxHealth}`
+      : 'no item equipped before reload',
+  );
+  report.measurements.persistence = {
+    saved: Boolean(flushed),
+    edgeRestored: afterReload.upgrades.edge === beforeReload.upgrades.edge,
+    embersRestored: afterReload.vitals.embers === beforeReload.vitals.embers,
+    equipmentRestored: savedItemId !== null && afterReload.equipment[savedSlot]?.id === savedItemId,
   };
 
   // --- Ranged acolyte: beam telegraph + projectile + damage -----------------
@@ -804,6 +919,131 @@ try {
   }
   report.measurements.ranged = { projectileSeen, rangedHit };
   await sleep(250);
+
+  // --- Boss: Ember Warden at the arena --------------------------------------
+  let bossAggro = false;
+  let bossBarVisible = false;
+  let bossTelegraph = false;
+  let bossVolley = false;
+  let bossDamaged = false;
+  let bossHpBefore = 0;
+  let bossReached = false;
+  {
+    const bossStart = Date.now();
+    while (Date.now() - bossStart < 16000) {
+      const s = await cSnap();
+      if (s.player.state === 'dead') break;
+      const warden = s.enemies.find((e) => e.kind === 'warden');
+      if (!warden) break;
+      const dist = Math.hypot(warden.x - s.player.x, warden.z - s.player.z);
+      if (dist < 10.5) {
+        bossReached = true;
+        break;
+      }
+      const pt = await cToScreen(warden.x, warden.y + 1.6, warden.z);
+      if (pt) {
+        const p = cClamp(pt);
+        await combatPage.mouse.click(p.x, p.y, { button: 'right' });
+      }
+      await sleep(340);
+    }
+    const arrived = await cSnap();
+    bossHpBefore = arrived.boss ? arrived.boss.hp : 0;
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 14000) {
+      const s = await cSnap();
+      if (s.player.state === 'dead') break;
+      if (s.boss && s.boss.aggro) bossAggro = true;
+      if (!bossBarVisible) {
+        const barShown = await combatPage
+          .locator('.boss-bar')
+          .isVisible()
+          .catch(() => false);
+        if (barShown) {
+          bossBarVisible = true;
+          await combatPage.screenshot({ path: path.join(artifacts, '16-boss-aggro.png') });
+        }
+      }
+      if (
+        !bossTelegraph &&
+        s.telegraphs > 0 &&
+        s.enemies.some((e) => e.kind === 'warden' && e.state === 'windup')
+      ) {
+        bossTelegraph = true;
+        await combatPage.screenshot({ path: path.join(artifacts, '16a-boss-telegraph.png') });
+      }
+      if (!bossVolley && s.projectiles >= 2) {
+        bossVolley = true;
+        await combatPage.screenshot({ path: path.join(artifacts, '16b-boss-volley.png') });
+      }
+      if (bossAggro && bossBarVisible && bossTelegraph && bossVolley) break;
+      await sleep(30);
+    }
+    check(
+      '抵达 Boss 竞技场并触发烬冠守卫仇恨',
+      bossReached && bossAggro,
+      `reached=${bossReached} aggro=${bossAggro}`,
+    );
+    check('Boss 血条 UI 显示', bossBarVisible, '');
+    check('Boss 前摇显示震地/齐射预警', bossTelegraph, '');
+    check('Boss 释放三连齐射投射物', bossVolley, '');
+  }
+  {
+    // Close into melee range and land at least one hit on the boss.
+    const closeStart = Date.now();
+    while (Date.now() - closeStart < 9000) {
+      const s = await cSnap();
+      if (s.player.state === 'dead') break;
+      const warden = s.enemies.find((e) => e.kind === 'warden' && e.alive);
+      if (!warden) break;
+      if (Math.hypot(warden.x - s.player.x, warden.z - s.player.z) < 2.9) break;
+      const pt = await cToScreen(warden.x, warden.y + 1.6, warden.z);
+      if (pt) {
+        const p = cClamp(pt);
+        await combatPage.mouse.click(p.x, p.y, { button: 'right' });
+      }
+      await sleep(300);
+    }
+    await combatPage.mouse.down({ button: 'left' });
+    const hitStart = Date.now();
+    while (Date.now() - hitStart < 6000) {
+      const s = await cSnap();
+      if (s.boss && s.boss.hp < bossHpBefore) {
+        bossDamaged = true;
+        break;
+      }
+      if (s.player.state === 'dead') break;
+      const warden = s.enemies.find((e) => e.kind === 'warden');
+      if (warden) {
+        const pt = await cToScreen(warden.x, warden.y + 1.6, warden.z);
+        if (pt) {
+          const p = cClamp(pt);
+          await combatPage.mouse.move(p.x, p.y);
+        }
+      }
+      await sleep(70);
+    }
+    await combatPage.mouse.up({ button: 'left' });
+    const afterHit = await cSnap();
+    check(
+      '对烬冠守卫造成伤害（Boss 血量下降）',
+      bossDamaged,
+      afterHit.boss
+        ? `hp ${afterHit.boss.hp}/${afterHit.boss.maxHp} (before ${bossHpBefore})`
+        : 'boss missing',
+    );
+  }
+  report.measurements.boss = {
+    reached: bossReached,
+    aggro: bossAggro,
+    bar: bossBarVisible,
+    telegraph: bossTelegraph,
+    volley: bossVolley,
+    damaged: bossDamaged,
+  };
+  report.measurements.equipment = pickedItem
+    ? { name: pickedItem.name, slot: pickedItem.slot, rarity: pickedItem.rarity }
+    : null;
 
   const hudText2 = await combatPage
     .locator('.hud')

@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import type { AssetManager } from '../core/AssetManager';
-import type { CombatEvent, EnemyDebugInfo } from '../core/GameTypes';
+import type { BossTelemetry, CombatEvent, EnemyDebugInfo } from '../core/GameTypes';
 import { TAU } from '../core/MathUtils';
 import { mulberry32 } from '../core/Noise';
 import type { PhysicsWorld } from '../physics/PhysicsWorld';
 import type { TerrainField } from '../world/TerrainField';
 import type { CameraRig } from '../camera/CameraRig';
 import type { Effects } from '../effects/Effects';
-import { PLAYABLE_RADIUS, RUINS_CENTER } from '../world/Layout';
+import { BOSS_ARENA, PLAYABLE_RADIUS, RUINS_CENTER } from '../world/Layout';
 import type { Pathfinder } from '../navigation/Pathfinder';
 import { ENEMY_STATS, isInMeleeArc, rollDamage, type EnemyKind } from './EnemyConfig';
 import { buildEnemyGeometries, type EnemyGeometrySet } from './EnemyGeometry';
@@ -48,7 +48,7 @@ const KIND_ORDER: EnemyKind[] = [
   'wraith',
   'wraith',
 ];
-const PROJECTILE_POOL = 8;
+const PROJECTILE_POOL = 12;
 const PLAYER_ATTACK_RANGE = 3.05;
 const PLAYER_ATTACK_HALF_ANGLE = (68 * Math.PI) / 180;
 const PLAYER_DAMAGE = { base: 34, variance: 0.14, critChance: 0.2, critMultiplier: 1.7 };
@@ -91,6 +91,7 @@ export class EnemyManager {
   private readonly onProjectileBurst?: () => void;
   private readonly onEnemyDied?: (x: number, y: number, z: number, kind: EnemyKind) => void;
   private readonly field: TerrainField;
+  private readonly pathfinder: Pathfinder;
   private readonly geometries: Record<EnemyKind, EnemyGeometrySet>;
   private readonly projectileMeshes: THREE.Mesh[] = [];
   private readonly projectiles: Projectile[] = [];
@@ -111,11 +112,13 @@ export class EnemyManager {
     this.onProjectileBurst = options.onProjectileBurst;
     this.onEnemyDied = options.onEnemyDied;
     this.field = field;
+    this.pathfinder = options.pathfinder;
 
     this.geometries = {
       wraith: this.trackSet(assets, buildEnemyGeometries('wraith')),
       brute: this.trackSet(assets, buildEnemyGeometries('brute')),
       acolyte: this.trackSet(assets, buildEnemyGeometries('acolyte')),
+      warden: this.trackSet(assets, buildEnemyGeometries('warden')),
     };
 
     // Pooled glowing orbs for ranged casts.
@@ -178,7 +181,7 @@ export class EnemyManager {
     };
 
     const spawnPoints = this.generateSpawnPoints(field);
-    this.separation = new Float32Array(Math.max(1, spawnPoints.length) * 2);
+    this.separation = new Float32Array(Math.max(1, spawnPoints.length + 1) * 2);
     const deps: EnemyDeps = {
       scene,
       cameraRig,
@@ -192,7 +195,28 @@ export class EnemyManager {
       onStrike: (enemy, result, amount) => this.handleEnemyStrike(enemy, result, amount),
       onCast: (enemy) => {
         this.onCast?.();
-        this.launchProjectile(enemy);
+        if (enemy.stats.volley) {
+          const count = Math.max(1, enemy.stats.volleyCount);
+          for (let i = 0; i < count; i += 1) {
+            const t = count > 1 ? i / (count - 1) : 0.5;
+            const offset = (t * 2 - 1) * enemy.stats.volleySpreadRad;
+            this.launchProjectileAt(
+              enemy,
+              offset,
+              enemy.stats.volleyDamage,
+              enemy.stats.volleySpeed,
+              enemy.stats.volleyRange + 2,
+            );
+          }
+        } else {
+          this.launchProjectileAt(
+            enemy,
+            0,
+            enemy.stats.damage,
+            enemy.stats.projectileSpeed,
+            enemy.stats.attackHitRange + 1.5,
+          );
+        }
       },
     };
 
@@ -217,6 +241,31 @@ export class EnemyManager {
       });
       this.enemies.push(enemy);
     });
+
+    // The Ember Warden boss waits in the north-west clearing.
+    const wardenStats = ENEMY_STATS.warden;
+    const bx = BOSS_ARENA.x;
+    const bz = BOSS_ARENA.z;
+    const by = field.heightAt(bx, bz) + 0.15;
+    const bossBody = physics.createCharacter(
+      bx,
+      by,
+      bz,
+      wardenStats.radius,
+      wardenStats.halfHeight,
+    );
+    const boss = new Enemy({
+      index: spawnPoints.length,
+      kind: 'warden',
+      stats: wardenStats,
+      body: bossBody,
+      spawnX: bx,
+      spawnZ: bz,
+      spawnY: by,
+      homeYaw: Math.atan2(field.spawnX - bx, field.spawnZ - bz),
+      deps: { ...deps, geometries: this.geometries.warden },
+    });
+    this.enemies.push(boss);
   }
 
   private trackSet(assets: AssetManager, set: EnemyGeometrySet): EnemyGeometrySet {
@@ -283,12 +332,13 @@ export class EnemyManager {
       ) {
         continue;
       }
+      const player = this.getPlayer();
       const roll = rollDamage(
         this.rng,
-        PLAYER_DAMAGE.base * this.getPlayer().damageMultiplier,
+        PLAYER_DAMAGE.base * player.damageMultiplier,
         PLAYER_DAMAGE.variance,
-        PLAYER_DAMAGE.critChance,
-        PLAYER_DAMAGE.critMultiplier,
+        player.critChance,
+        player.critMultiplier,
       );
       enemy.takeDamage(roll.amount, origin.x, origin.z);
       this.hitsDealt += 1;
@@ -313,7 +363,7 @@ export class EnemyManager {
     );
     this.cameraRig.addShake(0.12);
     this.onCombat({
-      kind: 'enemy-killed',
+      kind: enemy.kind === 'warden' ? 'boss-killed' : 'enemy-killed',
       x: enemy.position.x,
       z: enemy.position.z,
     });
@@ -327,13 +377,17 @@ export class EnemyManager {
 
   /** Shared feedback for melee swings and projectile hits on the player. */
   private resolvePlayerHit(result: DamageResult, amount: number): void {
-    const p = this.getPlayer().position;
+    const player = this.getPlayer();
+    const p = player.position;
     if (result === 'hit') {
       this.hitsTaken += 1;
+      // Show the damage actually applied after armor reduction.
+      const reduction = Math.max(0, Math.min(0.6, player.damageReduction ?? 0));
+      const applied = Math.max(1, Math.round(amount * (1 - reduction)));
       this.effects.spawnHitSpark(p.x, p.y + 1.1, p.z);
-      this.effects.spawnDamageText(p.x, p.y + 2.05, p.z, String(amount), 'player');
+      this.effects.spawnDamageText(p.x, p.y + 2.05, p.z, String(applied), 'player');
       this.cameraRig.addShake(0.22);
-      this.onCombat({ kind: 'player-hit', amount, x: p.x, z: p.z });
+      this.onCombat({ kind: 'player-hit', amount: applied, x: p.x, z: p.z });
     } else if (result === 'dodged') {
       this.dodges += 1;
       this.effects.spawnDamageText(p.x, p.y + 2.05, p.z, '闪避', 'dodge');
@@ -341,23 +395,30 @@ export class EnemyManager {
     }
   }
 
-  private launchProjectile(enemy: Enemy): void {
+  private launchProjectileAt(
+    enemy: Enemy,
+    yawOffset: number,
+    damage: number,
+    speed: number,
+    maxRange: number,
+  ): void {
     const slot = this.projectiles.find((p) => !p.active);
     if (!slot) return;
     const meshIndex = this.projectiles.indexOf(slot);
     const mesh = this.projectileMeshes[meshIndex];
     if (!mesh) return;
-    const yaw = enemy.yaw;
-    const speed = enemy.stats.projectileSpeed;
+    const yaw = enemy.yaw + yawOffset;
     slot.active = true;
     slot.x = enemy.position.x + Math.sin(yaw) * 0.5;
-    slot.y = enemy.position.y + 1.25 * enemy.stats.scale;
+    // Volley orbs fly at the player's torso height so they stay dodgeable across
+    // the gentle arena rim; casters keep the existing eye-level launch height.
+    slot.y = enemy.position.y + (enemy.stats.volley ? 1.5 : 1.25 * enemy.stats.scale);
     slot.z = enemy.position.z + Math.cos(yaw) * 0.5;
     slot.vx = Math.sin(yaw) * speed;
     slot.vy = 0;
     slot.vz = Math.cos(yaw) * speed;
-    slot.life = (enemy.stats.attackHitRange + 1.5) / speed;
-    slot.damage = enemy.stats.damage;
+    slot.life = maxRange / speed;
+    slot.damage = damage;
     slot.originX = enemy.position.x;
     slot.originZ = enemy.position.z;
     slot.trailTimer = 0;
@@ -418,6 +479,9 @@ export class EnemyManager {
           const result = player.takeDamage(proj.damage, proj.originX, proj.originZ);
           if (result !== 'ignored') this.resolvePlayerHit(result, proj.damage);
           explode = true;
+        } else if (!this.pathfinder.isWalkable(proj.x, proj.z)) {
+          // Obstacles (trees, rocks, ruins) and unwalkable terrain stop the orb.
+          explode = true;
         }
       }
       if (explode) this.deactivateProjectile(proj);
@@ -477,6 +541,22 @@ export class EnemyManager {
       }
     }
     return result;
+  }
+
+  /** Snapshot for the boss health bar, or null when no boss exists. */
+  bossTelemetry(): BossTelemetry | null {
+    for (const enemy of this.enemies) {
+      if (enemy.kind === 'warden') {
+        return {
+          name: enemy.stats.name,
+          hp: enemy.hp,
+          maxHp: enemy.maxHp,
+          aggro: enemy.aggro,
+          alive: enemy.alive,
+        };
+      }
+    }
+    return null;
   }
 
   activeProjectileCount(): number {

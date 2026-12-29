@@ -22,8 +22,13 @@ export interface CombatPlayer {
   readonly position: { x: number; y: number; z: number };
   readonly isDead: boolean;
   readonly isInvulnerable: boolean;
-  /** Sword damage multiplier from ember-shrine upgrades. */
+  /** Sword damage multiplier from ember-shrine upgrades + equipment. */
   readonly damageMultiplier: number;
+  /** Crit chance / multiplier after upgrades + equipment affixes. */
+  readonly critChance: number;
+  readonly critMultiplier: number;
+  /** Fraction of incoming damage ignored by armor (0..0.6). */
+  readonly damageReduction: number;
   takeDamage(amount: number, fromX: number, fromZ: number): DamageResult;
 }
 
@@ -102,6 +107,8 @@ export class Enemy {
   private grounded = true;
   private flash = 0;
   private respawnTimer = 0;
+  private attackMode: 'melee' | 'volley' = 'melee';
+  private volleyTimer = 0;
   private telegraphHandle = -1;
   private readonly chasePath: { x: number; z: number }[] = [];
   private chaseIndex = 0;
@@ -212,11 +219,26 @@ export class Enemy {
   private setState(state: EnemyAiState): void {
     this.aiState = state;
     this.stateTime = 0;
+    // Only a windup keeps its chosen attack mode; every other transition clears it.
+    if (state !== 'windup') this.attackMode = 'melee';
   }
 
   private beginWindup(): void {
     this.endTelegraph(false);
     this.setState('windup');
+    if (this.attackMode === 'volley') {
+      this.telegraphHandle = this.deps.effects.showTelegraph({
+        x: this.position.x,
+        y: this.position.y,
+        z: this.position.z,
+        yaw: this.yaw,
+        range: this.stats.volleyRange,
+        halfAngle: 0.42,
+        inner: 0.5,
+        duration: this.stats.windupTime,
+      });
+      return;
+    }
     this.telegraphHandle = this.deps.effects.showTelegraph({
       x: this.position.x,
       y: this.position.y,
@@ -273,6 +295,9 @@ export class Enemy {
       result = player.takeDamage(this.stats.damage, this.position.x, this.position.z);
     }
     this.deps.onStrike(this, result, this.stats.damage);
+    if (this.stats.volley) {
+      this.deps.effects.spawnShockwave(this.position.x, this.position.y + 0.05, this.position.z);
+    }
   }
 
   /** Returns true when this hit was lethal. */
@@ -354,6 +379,8 @@ export class Enemy {
       return;
     }
 
+    if (this.volleyTimer > 0) this.volleyTimer = Math.max(0, this.volleyTimer - dt);
+
     const knockDecay = Math.exp(-9 * dt);
     this.knockX *= knockDecay;
     this.knockZ *= knockDecay;
@@ -394,6 +421,22 @@ export class Enemy {
           this.resetChasePath();
           this.setState('idle');
           break;
+        }
+        if (this.stats.volley) {
+          if (dist <= this.stats.attackRange) {
+            if (dt > 0) {
+              this.attackMode = 'melee';
+              this.targetYaw = Math.atan2(dx, dz);
+              this.beginWindup();
+              break;
+            }
+          } else if (this.volleyTimer <= 0 && dist <= this.stats.volleyRange && dt > 0) {
+            this.attackMode = 'volley';
+            this.volleyTimer = this.stats.volleyCooldown;
+            this.targetYaw = Math.atan2(dx, dz);
+            this.beginWindup();
+            break;
+          }
         }
         const inCastBand = this.stats.ranged
           ? dist <= this.stats.attackRange && dist >= this.stats.minDistance
@@ -464,8 +507,11 @@ export class Enemy {
         if (!player.isDead) this.targetYaw = Math.atan2(dx, dz);
         if (this.stateTime >= this.stats.windupTime) {
           this.endTelegraph(true);
-          if (this.stats.ranged) this.deps.onCast?.(this);
-          else this.strike(player);
+          if (this.stats.ranged || (this.stats.volley && this.attackMode === 'volley')) {
+            this.deps.onCast?.(this);
+          } else {
+            this.strike(player);
+          }
           this.setState('recover');
         }
         break;

@@ -371,7 +371,8 @@ class SlashPool {
   }
 }
 
-export type FloatingTextKind = 'enemy' | 'crit' | 'player' | 'heal' | 'dodge';
+export type FloatingTextKind =
+  'enemy' | 'crit' | 'player' | 'heal' | 'dodge' | 'item-common' | 'item-magic' | 'item-rare';
 
 interface FloatingSlot {
   sprite: THREE.Sprite;
@@ -395,6 +396,27 @@ const FLOATING_STYLE: Record<
   player: { fill: '#ff6a55', stroke: 'rgba(40,4,4,0.98)', fontSize: 70, scale: 1.35, life: 0.85 },
   heal: { fill: '#a8e68f', stroke: 'rgba(8,30,8,0.95)', fontSize: 64, scale: 1.15, life: 0.85 },
   dodge: { fill: '#a9d6da', stroke: 'rgba(8,26,30,0.95)', fontSize: 58, scale: 1.1, life: 0.85 },
+  'item-common': {
+    fill: '#e2dccb',
+    stroke: 'rgba(18,16,12,0.95)',
+    fontSize: 44,
+    scale: 1.35,
+    life: 1.5,
+  },
+  'item-magic': {
+    fill: '#9cc4ff',
+    stroke: 'rgba(8,16,34,0.96)',
+    fontSize: 44,
+    scale: 1.4,
+    life: 1.6,
+  },
+  'item-rare': {
+    fill: '#ffd46a',
+    stroke: 'rgba(36,20,2,0.97)',
+    fontSize: 46,
+    scale: 1.5,
+    life: 1.8,
+  },
 };
 
 /** Pooled world-space floating combat text (damage numbers, heals, dodges). */
@@ -458,7 +480,10 @@ class FloatingTextPool {
     const style = FLOATING_STYLE[kind];
     const { ctx, canvas } = slot;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.font = `700 ${style.fontSize}px "Iowan Old Style", Georgia, "Songti SC", "Noto Serif SC", serif`;
+    // Shrink long labels (e.g. item names) so they always fit the 256px canvas.
+    const charCount = Math.max(1, [...text].length);
+    const fontSize = Math.min(style.fontSize, Math.floor(232 / charCount));
+    ctx.font = `700 ${fontSize}px "Iowan Old Style", Georgia, "Songti SC", "Noto Serif SC", serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.lineJoin = 'round';
@@ -590,6 +615,31 @@ export class Effects implements GameSystem {
       );
     }
     this.spawnDust(x, y - 0.25, z, 3, 0.5);
+  }
+
+  /** Expanding ember ring used by boss ground slams. */
+  spawnShockwave(x: number, y: number, z: number): void {
+    for (let i = 0; i < 30; i += 1) {
+      const angle = (i / 30) * TAU + this.rng() * 0.15;
+      const speed = 4.5 + this.rng() * 2.5;
+      this.embers.spawn(
+        x + Math.cos(angle) * 0.6,
+        y + 0.15 + this.rng() * 0.2,
+        z + Math.sin(angle) * 0.6,
+        Math.cos(angle) * speed,
+        0.5 + this.rng() * 0.9,
+        Math.sin(angle) * speed,
+        0.4 + this.rng() * 0.35,
+        0.1 + this.rng() * 0.1,
+        2.8,
+        1.0,
+        0.3,
+        -1.2,
+        1.6,
+        -0.4,
+      );
+    }
+    this.spawnDust(x, y, z, 10, 1.6);
   }
 
   /** Small ember burst when a fire projectile bursts on impact/expiry. */

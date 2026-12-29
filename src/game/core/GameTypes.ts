@@ -1,4 +1,25 @@
+import type { Item, ItemRarity, ItemSlot } from '../items/ItemTypes';
+
 export type PlayerState = 'idle' | 'run' | 'attack' | 'dodge' | 'dead';
+
+export interface BossTelemetry {
+  name: string;
+  hp: number;
+  maxHp: number;
+  aggro: boolean;
+  alive: boolean;
+}
+
+export interface PlayerModifierSummary {
+  damageMultiplier: number;
+  critChance: number;
+  critMultiplier: number;
+  maxHealth: number;
+  damageReduction: number;
+  potionHeal: number;
+  dodgeCooldown: number;
+  maxPotions: number;
+}
 
 export interface Vec3Like {
   x: number;
@@ -25,7 +46,9 @@ export type CombatEventKind =
   | 'player-heal'
   | 'player-death'
   | 'player-respawn'
-  | 'enemy-killed';
+  | 'enemy-killed'
+  | 'boss-killed'
+  | 'item-picked';
 
 /** Discrete combat notifications pushed to the UI layer (damage flash, death, etc.). */
 export interface CombatEvent {
@@ -33,6 +56,8 @@ export interface CombatEvent {
   amount?: number;
   x: number;
   z: number;
+  text?: string;
+  rarity?: ItemRarity;
 }
 
 export interface Telemetry {
@@ -65,11 +90,15 @@ export interface Telemetry {
   /** Remaining navigation waypoints (empty when not following a path). */
   path: { x: number; z: number }[];
   embers: number;
-  loot: { x: number; z: number; kind: 'ember' | 'potion' }[];
+  loot: { x: number; z: number; kind: 'ember' | 'potion' | 'item'; rarity?: ItemRarity }[];
   audioMuted: boolean;
   shrineNear: boolean;
   shrineOpen: boolean;
   upgrades: { edge: number; vigor: number; swiftness: number; alchemy: number };
+  equipment: Partial<Record<ItemSlot, Item | null>>;
+  inventory: Item[];
+  inventoryOpen: boolean;
+  boss: BossTelemetry | null;
 }
 
 export interface WorldSummary {
@@ -82,6 +111,7 @@ export interface WorldSummary {
   rocks: { x: number; z: number; radius: number }[];
   ruins: { x: number; z: number; kind: 'pillar' | 'brazier' }[];
   shrine: { x: number; z: number };
+  bossArena: { x: number; z: number; radius: number };
   stats: {
     trees: number;
     grass: number;
@@ -136,11 +166,17 @@ export interface DebugSnapshot {
   combat: { hitsDealt: number; hitsTaken: number; dodges: number };
   path: { x: number; z: number }[];
   telegraphs: number;
-  loot: { x: number; z: number; kind: 'ember' | 'potion' }[];
+  loot: { x: number; z: number; kind: 'ember' | 'potion' | 'item'; rarity?: ItemRarity }[];
   audio: { state: string; muted: boolean };
   shrine: { x: number; z: number; near: boolean; open: boolean };
   upgrades: { edge: number; vigor: number; swiftness: number; alchemy: number };
   projectiles: number;
+  equipment: Partial<Record<ItemSlot, Item | null>>;
+  inventory: Item[];
+  inventoryOpen: boolean;
+  boss: BossTelemetry | null;
+  modifiers: PlayerModifierSummary;
+  saved: boolean;
   frameSamples: number[];
   pendingMoveTarget: { x: number; z: number } | null;
   objects: { sceneChildren: number; meshes: number; instancedMeshes: number };

@@ -4,6 +4,8 @@ import type { CharacterBody } from '../physics/PhysicsWorld';
 import type { TerrainField } from '../world/TerrainField';
 import type { MoveCommand, PlayerInputProvider } from '../input/PlayerInputAdapter';
 import type { DamageResult } from '../entities/EnemyConfig';
+import type { Item, ItemSlot } from '../items/ItemTypes';
+import { computeGearStats, salvageValue } from '../items/Equipment';
 import {
   computeModifiers,
   findUpgrade,
@@ -31,6 +33,8 @@ export const PLAYER = {
   maxStamina: 100,
   maxHealth: 100,
   healthRegen: 1.2,
+  critChance: 0.2,
+  critMultiplier: 1.7,
   wadingDepth: 0.28,
   wadingSpeedFactor: 0.62,
   strideLength: 2.4,
@@ -62,6 +66,8 @@ export interface PlayerEvents {
  * cancelled by WASD or any action.
  */
 export class PlayerController {
+  static readonly INVENTORY_CAP = 12;
+
   state: PlayerState = 'idle';
   stateTime = 0;
   yaw: number;
@@ -74,7 +80,14 @@ export class PlayerController {
   embers = 0;
   /** Permanent ember-shrine upgrades. */
   readonly upgradeLevels: UpgradeLevels = initialUpgrades();
+  /** Equipped gear per slot (null when empty). */
+  readonly equipment: Record<ItemSlot, Item | null> = { weapon: null, armor: null, charm: null };
+  /** Unequipped items carried by the player. */
+  readonly inventory: Item[] = [];
+  /** Actual HP removed by the last applied hit (after damage reduction). */
+  lastDamageTaken = 0;
   private modifiers: PlayerModifiers = computeModifiers(this.upgradeLevels);
+  private gearStats = computeGearStats(this.equipment);
   /** Increments whenever the navigation path changes (markers/minimap refresh). */
   pathVersion = 0;
   speedRatio = 0;
@@ -148,7 +161,7 @@ export class PlayerController {
   }
 
   get maxHealth(): number {
-    return this.modifiers.maxHealth;
+    return this.modifiers.maxHealth + Math.round(this.gearStats.maxHealthBonus);
   }
 
   get maxPotions(): number {
@@ -156,11 +169,27 @@ export class PlayerController {
   }
 
   get damageMultiplier(): number {
-    return this.modifiers.damageMultiplier;
+    return this.modifiers.damageMultiplier + this.gearStats.damageBonus;
+  }
+
+  get critChance(): number {
+    return Math.min(0.75, PLAYER.critChance + this.gearStats.critChanceBonus);
+  }
+
+  get critMultiplier(): number {
+    return PLAYER.critMultiplier + this.gearStats.critDamageBonus;
+  }
+
+  get damageReduction(): number {
+    return Math.min(0.6, Math.max(0, this.gearStats.damageReduction));
+  }
+
+  get potionHeal(): number {
+    return PLAYER.potionHeal + Math.round(this.gearStats.potionHealBonus);
   }
 
   get dodgeCooldownTotal(): number {
-    return this.modifiers.dodgeCooldown;
+    return Math.max(0.35, this.modifiers.dodgeCooldown - this.gearStats.dodgeCooldownReduction);
   }
 
   get dodgeCost(): number {
@@ -214,6 +243,99 @@ export class PlayerController {
     return true;
   }
 
+  private refreshGear(): void {
+    this.gearStats = computeGearStats(this.equipment);
+    if (this.health > this.maxHealth) this.health = this.maxHealth;
+  }
+
+  /** Try to add an item to the pack; returns false when the pack is full. */
+  pickupItem(item: Item): boolean {
+    if (this.inventory.length >= PlayerController.INVENTORY_CAP) return false;
+    this.inventory.push(item);
+    return true;
+  }
+
+  /** Equip the inventory item at `index`, returning the replaced item to the pack. */
+  equipItem(index: number): boolean {
+    const item = this.inventory[index];
+    if (!item) return false;
+    const previous = this.equipment[item.slot] ?? null;
+    this.inventory.splice(index, 1);
+    this.equipment[item.slot] = item;
+    if (previous) this.inventory.push(previous);
+    this.refreshGear();
+    return true;
+  }
+
+  /** Move an equipped item back to the pack (fails when the pack is full). */
+  unequipItem(slot: ItemSlot): boolean {
+    const item = this.equipment[slot] ?? null;
+    if (!item) return false;
+    if (this.inventory.length >= PlayerController.INVENTORY_CAP) return false;
+    this.equipment[slot] = null;
+    this.inventory.push(item);
+    this.refreshGear();
+    return true;
+  }
+
+  /** Salvage an inventory item into embers; returns the ember value gained. */
+  salvageItem(index: number): number | null {
+    const item = this.inventory[index];
+    if (!item) return null;
+    const value = salvageValue(item);
+    this.inventory.splice(index, 1);
+    this.embers += value;
+    return value;
+  }
+
+  /** Restore persistent progress loaded from a save file. */
+  applyProgress(progress: {
+    embers: number;
+    upgrades: UpgradeLevels;
+    equipment: Partial<Record<ItemSlot, Item | null>>;
+    inventory: Item[];
+  }): void {
+    this.embers = Math.max(0, Math.floor(progress.embers));
+    for (const id of Object.keys(this.upgradeLevels) as UpgradeId[]) {
+      this.upgradeLevels[id] = progress.upgrades[id] ?? 0;
+    }
+    for (const slot of ['weapon', 'armor', 'charm'] as ItemSlot[]) {
+      this.equipment[slot] = progress.equipment[slot] ?? null;
+    }
+    this.inventory.length = 0;
+    for (const item of progress.inventory) {
+      if (this.inventory.length < PlayerController.INVENTORY_CAP) this.inventory.push(item);
+    }
+    this.modifiers = computeModifiers(this.upgradeLevels);
+    this.refreshGear();
+    this.health = this.maxHealth;
+    this.stamina = PLAYER.maxStamina;
+    this.potions = this.maxPotions;
+  }
+
+  /** Snapshot of the effective combat stats (derived from upgrades + gear). */
+  getModifierSummary(): {
+    damageMultiplier: number;
+    critChance: number;
+    critMultiplier: number;
+    maxHealth: number;
+    damageReduction: number;
+    potionHeal: number;
+    dodgeCooldown: number;
+    maxPotions: number;
+  } {
+    return {
+      damageMultiplier: this.damageMultiplier,
+      critChance: this.critChance,
+      critMultiplier: this.critMultiplier,
+      maxHealth: this.maxHealth,
+      damageReduction: this.damageReduction,
+      potionHeal: this.potionHeal,
+      dodgeCooldown: this.dodgeCooldownTotal,
+      maxPotions: this.maxPotions,
+    };
+  }
+
   /** Spend embers at the shrine; returns the outcome and cost. */
   purchaseUpgrade(id: UpgradeId): { ok: boolean; reason?: 'max' | 'embers'; cost?: number } {
     const def = findUpgrade(id);
@@ -243,7 +365,9 @@ export class PlayerController {
   takeDamage(amount: number, fromX: number, fromZ: number): DamageResult {
     if (this.state === 'dead') return 'ignored';
     if (this.isInvulnerable) return 'dodged';
-    this.health = Math.max(0, this.health - amount);
+    const applied = Math.max(1, Math.round(amount * (1 - this.damageReduction)));
+    this.lastDamageTaken = applied;
+    this.health = Math.max(0, this.health - applied);
     this.lastDamageAge = 0;
     const dx = this.position.x - fromX;
     const dz = this.position.z - fromZ;
@@ -414,7 +538,7 @@ export class PlayerController {
 
     if (wantPotion && this.potions > 0 && this.health < this.maxHealth) {
       this.potions -= 1;
-      const healed = Math.min(PLAYER.potionHeal, this.maxHealth - this.health);
+      const healed = Math.min(this.potionHeal, this.maxHealth - this.health);
       this.health += healed;
       this.lastDamageAge = 0;
       this.events.onHeal?.(Math.round(healed));

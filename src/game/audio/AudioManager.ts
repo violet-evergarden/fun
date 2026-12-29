@@ -260,9 +260,21 @@ export class AudioManager {
     if (kind === 'potion') {
       this.tone('sine', 700, 1050, 0.12, 0.1);
       this.tone('sine', 1050, 1300, 0.16, 0.09, 0.08);
+    } else if (kind === 'item') {
+      this.tone('sine', 660, 880, 0.16, 0.1, 0, 0.01);
+      this.tone('sine', 990, 1320, 0.2, 0.09, 0.09, 0.01);
+      this.tone('triangle', 1320, 1760, 0.3, 0.07, 0.18, 0.02);
     } else {
       this.tone('sine', 1250 + Math.random() * 120, 1650, 0.07, 0.07);
     }
+  }
+
+  /** Heavy low sweep when the Ember Warden falls. */
+  playBossDeath(): void {
+    this.tone('sawtooth', 130, 34, 1.4, 0.3, 0, 0.02);
+    this.tone('sawtooth', 65, 30, 1.6, 0.24, 0.05, 0.05);
+    this.noise(1.2, 0.3, 'lowpass', 900, 90, 0.7);
+    this.noise(0.5, 0.2, 'bandpass', 1800, 300, 1.0, 0.1);
   }
 
   playDeath(): void {

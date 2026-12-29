@@ -1,6 +1,6 @@
 import { clamp, lerp, smoothstep } from '../core/MathUtils';
 import { fbm2D } from '../core/Noise';
-import { RUINS_CENTER } from './Layout';
+import { BOSS_ARENA, RUINS_CENTER } from './Layout';
 
 export interface TerrainFieldOptions {
   halfSize?: number;
@@ -30,6 +30,7 @@ export class TerrainField {
   readonly spawnZ: number;
   readonly spawnHeight: number;
   readonly ruinsHeight: number;
+  readonly bossArenaHeight: number;
   /** Row-major grid: heights[iz * stride + ix], x = -half + ix * cellSize. */
   readonly heights: Float32Array;
 
@@ -44,6 +45,7 @@ export class TerrainField {
     this.cellSize = (this.halfSize * 2) / this.resolution;
     this.spawnHeight = this.naturalHeight(this.spawnX, this.spawnZ);
     this.ruinsHeight = this.naturalHeight(RUINS_CENTER.x, RUINS_CENTER.z);
+    this.bossArenaHeight = this.naturalHeight(BOSS_ARENA.x, BOSS_ARENA.z);
     this.heights = new Float32Array(this.stride * this.stride);
 
     for (let iz = 0; iz <= this.resolution; iz += 1) {
@@ -116,6 +118,11 @@ export class TerrainField {
     const dr = Math.hypot(x - RUINS_CENTER.x, z - RUINS_CENTER.z);
     const plaza = 1 - smoothstep(3.8, 7.8, dr);
     if (plaza > 0) h = lerp(h, this.ruinsHeight, plaza);
+
+    // Wide, flat clearing for the Ember Warden boss arena.
+    const da = Math.hypot(x - BOSS_ARENA.x, z - BOSS_ARENA.z);
+    const arena = 1 - smoothstep(5.5, 10.5, da);
+    if (arena > 0) h = lerp(h, this.bossArenaHeight, arena);
 
     const edge = smoothstep(54, 80, Math.max(Math.abs(x), Math.abs(z)));
     if (edge > 0) {

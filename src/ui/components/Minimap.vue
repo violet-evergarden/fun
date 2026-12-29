@@ -134,6 +134,22 @@ function buildBase(summary: WorldSummary, size: number): HTMLCanvasElement {
   ctx.strokeRect(-2.8, -2.8, 5.6, 5.6);
   ctx.restore();
 
+  // Boss arena marker (crimson ring + diamond).
+  if (summary.bossArena) {
+    const [bx, by] = toMap(summary.bossArena.x, summary.bossArena.z);
+    ctx.strokeStyle = 'rgba(214, 76, 56, 0.7)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.arc(bx, by, 6.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(bx, by);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#c0392b';
+    ctx.fillRect(-2.4, -2.4, 4.8, 4.8);
+    ctx.restore();
+  }
+
   // Darken outside the playable area.
   const gradient = ctx.createRadialGradient(
     size / 2,
@@ -208,19 +224,44 @@ function draw(): void {
     ctx.restore();
   }
 
-  // Loot drops: ember shards gold, potion refills green.
+  // Loot drops: ember shards gold, potion refills green, gear by rarity colour.
   for (const drop of t.loot) {
     const [lx, ly] = toMap(drop.x, drop.z);
-    ctx.fillStyle = drop.kind === 'potion' ? '#9fe08a' : '#ffcf70';
-    ctx.beginPath();
-    ctx.arc(lx, ly, drop.kind === 'potion' ? 2.3 : 1.7, 0, Math.PI * 2);
-    ctx.fill();
+    if (drop.kind === 'item') {
+      ctx.fillStyle =
+        drop.rarity === 'rare' ? '#ffcf5a' : drop.rarity === 'magic' ? '#86b4ff' : '#e2dccb';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 2.9, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = drop.kind === 'potion' ? '#9fe08a' : '#ffcf70';
+      ctx.beginPath();
+      ctx.arc(lx, ly, drop.kind === 'potion' ? 2.3 : 1.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   // Hostile creatures: red dots, brighter when aggroed.
   for (const enemy of t.enemies) {
     const [ex, ey] = toMap(enemy.x, enemy.z);
     const caster = enemy.kind === 'acolyte';
+    const boss = enemy.kind === 'warden';
+    if (boss) {
+      if (enemy.aggro) {
+        ctx.fillStyle = 'rgba(255, 70, 40, 0.34)';
+        ctx.beginPath();
+        ctx.arc(ex, ey, 9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#ff5238';
+      ctx.beginPath();
+      ctx.arc(ex, ey, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(40, 8, 4, 0.9)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      continue;
+    }
     if (enemy.aggro) {
       ctx.fillStyle = caster ? 'rgba(200, 130, 255, 0.3)' : 'rgba(255, 110, 70, 0.28)';
       ctx.beginPath();
