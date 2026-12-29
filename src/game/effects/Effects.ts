@@ -592,6 +592,32 @@ export class Effects implements GameSystem {
     this.spawnDust(x, y - 0.25, z, 3, 0.5);
   }
 
+  /** Small ember burst when a fire projectile bursts on impact/expiry. */
+  spawnFireBurst(x: number, y: number, z: number): void {
+    for (let i = 0; i < 16; i += 1) {
+      const angle = this.rng() * TAU;
+      const speed = 0.8 + this.rng() * 2.4;
+      const up = 0.3 + this.rng() * 1.6;
+      this.embers.spawn(
+        x + (this.rng() - 0.5) * 0.25,
+        y + (this.rng() - 0.5) * 0.25,
+        z + (this.rng() - 0.5) * 0.25,
+        Math.cos(angle) * speed,
+        up,
+        Math.sin(angle) * speed,
+        0.35 + this.rng() * 0.45,
+        0.08 + this.rng() * 0.08,
+        2.8,
+        0.95,
+        0.24,
+        -1.5,
+        1.8,
+        -0.4,
+      );
+    }
+    this.spawnDust(x, y - 0.2, z, 3, 0.6);
+  }
+
   /** Ember explosion + smoke when an enemy dies. */
   spawnDeathBurst(x: number, y: number, z: number): void {
     for (let i = 0; i < 34; i += 1) {

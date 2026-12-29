@@ -218,12 +218,6 @@ uniform float uWindStrength;`,
     add(shinR, box, metalDark, 0.14, 0.12, 0.16, 0, -0.12, 0.01);
     add(shinR, box, leather, 0.145, 0.13, 0.27, 0, -0.4, 0.05);
 
-    // A faint ember-light carried by the wanderer keeps the silhouette readable
-    // when the character walks through deep tree shadow.
-    const emberLight = new THREE.PointLight(0xffc78a, 1.25, 5.5, 2);
-    emberLight.position.set(0, 1.55, 0.35);
-    body.add(emberLight);
-
     this.joints = {
       body,
       hips,

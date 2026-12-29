@@ -4,6 +4,15 @@ import type { CharacterBody } from '../physics/PhysicsWorld';
 import type { TerrainField } from '../world/TerrainField';
 import type { MoveCommand, PlayerInputProvider } from '../input/PlayerInputAdapter';
 import type { DamageResult } from '../entities/EnemyConfig';
+import {
+  computeModifiers,
+  findUpgrade,
+  initialUpgrades,
+  upgradeCost,
+  type PlayerModifiers,
+  type UpgradeId,
+  type UpgradeLevels,
+} from '../progression/Upgrades';
 import type { AnimInput } from './PlayerAnimator';
 
 export const PLAYER = {
@@ -57,13 +66,15 @@ export class PlayerController {
   stateTime = 0;
   yaw: number;
   targetYaw: number;
-  health: number = PLAYER.maxHealth;
+  health = 100;
   stamina: number = PLAYER.maxStamina;
   attackCooldown = 0;
   dodgeCooldown = 0;
-  potions: number = PLAYER.potionCount;
-  readonly maxPotions: number = PLAYER.potionCount;
+  potions = 3;
   embers = 0;
+  /** Permanent ember-shrine upgrades. */
+  readonly upgradeLevels: UpgradeLevels = initialUpgrades();
+  private modifiers: PlayerModifiers = computeModifiers(this.upgradeLevels);
   /** Increments whenever the navigation path changes (markers/minimap refresh). */
   pathVersion = 0;
   speedRatio = 0;
@@ -133,7 +144,27 @@ export class PlayerController {
   }
 
   get dodgeReady(): number {
-    return 1 - clamp(this.dodgeCooldown / PLAYER.dodgeCooldown, 0, 1);
+    return 1 - clamp(this.dodgeCooldown / this.dodgeCooldownTotal, 0, 1);
+  }
+
+  get maxHealth(): number {
+    return this.modifiers.maxHealth;
+  }
+
+  get maxPotions(): number {
+    return this.modifiers.maxPotions;
+  }
+
+  get damageMultiplier(): number {
+    return this.modifiers.damageMultiplier;
+  }
+
+  get dodgeCooldownTotal(): number {
+    return this.modifiers.dodgeCooldown;
+  }
+
+  get dodgeCost(): number {
+    return this.modifiers.dodgeCost;
   }
 
   get speed(): number {
@@ -160,6 +191,13 @@ export class PlayerController {
     this.pathVersion += 1;
   }
 
+  /** Cancel any pending click-to-move navigation and horizontal momentum. */
+  cancelPath(): void {
+    this.clearPath();
+    this.velocityX = 0;
+    this.velocityZ = 0;
+  }
+
   /** Remaining navigation waypoints (allocates; call only when the path changes). */
   getRemainingPath(): { x: number; z: number }[] {
     return this.pathPoints.slice(this.pathIndex);
@@ -171,9 +209,26 @@ export class PlayerController {
 
   /** Restore one potion charge; returns false when already full. */
   addPotion(): boolean {
-    if (this.potions >= PLAYER.potionCount) return false;
+    if (this.potions >= this.maxPotions) return false;
     this.potions += 1;
     return true;
+  }
+
+  /** Spend embers at the shrine; returns the outcome and cost. */
+  purchaseUpgrade(id: UpgradeId): { ok: boolean; reason?: 'max' | 'embers'; cost?: number } {
+    const def = findUpgrade(id);
+    const cost = upgradeCost(def, this.upgradeLevels[id]);
+    if (cost === null) return { ok: false, reason: 'max' };
+    if (this.embers < cost) return { ok: false, reason: 'embers' };
+    this.embers -= cost;
+    this.upgradeLevels[id] += 1;
+    this.modifiers = computeModifiers(this.upgradeLevels);
+    if (id === 'vigor') {
+      this.health = this.maxHealth;
+    } else if (id === 'alchemy') {
+      this.potions = Math.min(this.maxPotions, this.potions + 1);
+    }
+    return { ok: true, cost };
   }
 
   /** Dodge grants brief invulnerability frames at the start of the dash. */
@@ -219,9 +274,9 @@ export class PlayerController {
     this.previous.x = this.position.x;
     this.previous.y = this.position.y;
     this.previous.z = this.position.z;
-    this.health = PLAYER.maxHealth;
+    this.health = this.maxHealth;
     this.stamina = PLAYER.maxStamina;
-    this.potions = PLAYER.potionCount;
+    this.potions = this.maxPotions;
     this.state = 'idle';
     this.stateTime = 0;
     this.yaw = yaw;
@@ -263,8 +318,8 @@ export class PlayerController {
     this.dodgeDirX = dirX;
     this.dodgeDirZ = dirZ;
     this.targetYaw = Math.atan2(dirX, dirZ);
-    this.dodgeCooldown = PLAYER.dodgeCooldown;
-    this.stamina = Math.max(0, this.stamina - PLAYER.dodgeCost);
+    this.dodgeCooldown = this.dodgeCooldownTotal;
+    this.stamina = Math.max(0, this.stamina - this.dodgeCost);
     this.staminaDelay = PLAYER.staminaDelay;
     this.clearPath();
     this.velocityX = 0;
@@ -304,9 +359,9 @@ export class PlayerController {
     if (
       this.lastDamageAge > PLAYER.healthRegenDelay &&
       this.health > 0 &&
-      this.health < PLAYER.maxHealth
+      this.health < this.maxHealth
     ) {
-      this.health = Math.min(PLAYER.maxHealth, this.health + PLAYER.healthRegen * dt);
+      this.health = Math.min(this.maxHealth, this.health + PLAYER.healthRegen * dt);
     }
 
     // --- Dead: ignore input, settle on the ground until respawn ------------
@@ -357,9 +412,9 @@ export class PlayerController {
     const wantDodge = this.input.consumeDodge();
     const wantPotion = this.input.consumePotion();
 
-    if (wantPotion && this.potions > 0 && this.health < PLAYER.maxHealth) {
+    if (wantPotion && this.potions > 0 && this.health < this.maxHealth) {
       this.potions -= 1;
-      const healed = Math.min(PLAYER.potionHeal, PLAYER.maxHealth - this.health);
+      const healed = Math.min(PLAYER.potionHeal, this.maxHealth - this.health);
       this.health += healed;
       this.lastDamageAge = 0;
       this.events.onHeal?.(Math.round(healed));
@@ -370,7 +425,7 @@ export class PlayerController {
       wantDodge &&
       this.state !== 'dodge' &&
       this.dodgeCooldown <= 0 &&
-      this.stamina >= PLAYER.dodgeCost
+      this.stamina >= this.dodgeCost
     ) {
       let dx = this.aim.x;
       let dz = this.aim.z;

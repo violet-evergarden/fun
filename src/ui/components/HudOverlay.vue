@@ -6,6 +6,7 @@ import HealthGlobe from './HealthGlobe.vue';
 import SkillBar from './SkillBar.vue';
 import Minimap from './Minimap.vue';
 import DeathOverlay from './DeathOverlay.vue';
+import ShrineModal from './ShrineModal.vue';
 
 const store = useGameStore();
 </script>
@@ -33,7 +34,22 @@ const store = useGameStore();
       class="hud__hurt"
       aria-hidden="true"
     ></div>
+    <Transition name="shrine-prompt">
+      <div
+        v-if="
+          store.telemetry.shrineNear &&
+          !store.telemetry.shrineOpen &&
+          store.telemetry.state !== 'dead'
+        "
+        class="hud__shrine-prompt"
+      >
+        <kbd class="hud__shrine-key">E</kbd>
+        <span class="hud__shrine-text">灰烬祭坛 · 献祭余烬强化</span>
+        <span class="hud__shrine-embers">余烬 {{ store.telemetry.embers }}</span>
+      </div>
+    </Transition>
     <DeathOverlay v-if="store.telemetry.state === 'dead'" />
+    <ShrineModal v-if="store.telemetry.shrineOpen" />
   </div>
 </template>
 
@@ -87,6 +103,63 @@ const store = useGameStore();
     rgba(150, 18, 10, 0.55) 100%
   );
   animation: hud-hurt 0.5s ease-out forwards;
+}
+
+.hud__shrine-prompt {
+  position: absolute;
+  left: 50%;
+  bottom: 196px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 16px;
+  background: linear-gradient(180deg, rgba(12, 20, 19, 0.88), rgba(6, 10, 10, 0.86));
+  border: 1px solid rgba(127, 224, 212, 0.45);
+  border-radius: 2px;
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.55),
+    0 0 22px rgba(95, 220, 205, 0.16);
+  font-family: var(--font-ui);
+  text-shadow: 0 1px 3px #000;
+}
+
+.hud__shrine-key {
+  padding: 1px 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #d8fff8;
+  background: rgba(8, 14, 14, 0.9);
+  border: 1px solid rgba(127, 224, 212, 0.6);
+  border-radius: 2px;
+  box-shadow: 0 0 10px rgba(95, 220, 205, 0.35);
+}
+
+.hud__shrine-text {
+  font-family: var(--font-display);
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  color: #e2efe9;
+}
+
+.hud__shrine-embers {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #ffd994;
+  letter-spacing: 0.03em;
+}
+
+.shrine-prompt-enter-active,
+.shrine-prompt-leave-active {
+  transition:
+    opacity 0.18s ease,
+    transform 0.18s ease;
+}
+
+.shrine-prompt-enter-from,
+.shrine-prompt-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 6px);
 }
 
 @keyframes hud-hurt {

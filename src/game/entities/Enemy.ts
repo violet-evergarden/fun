@@ -4,6 +4,7 @@ import type { CharacterBody } from '../physics/PhysicsWorld';
 import type { CameraRig } from '../camera/CameraRig';
 import type { Effects } from '../effects/Effects';
 import { PLAYABLE_RADIUS } from '../world/Layout';
+import type { Pathfinder } from '../navigation/Pathfinder';
 import {
   isInMeleeArc,
   type DamageResult,
@@ -21,12 +22,15 @@ export interface CombatPlayer {
   readonly position: { x: number; y: number; z: number };
   readonly isDead: boolean;
   readonly isInvulnerable: boolean;
+  /** Sword damage multiplier from ember-shrine upgrades. */
+  readonly damageMultiplier: number;
   takeDamage(amount: number, fromX: number, fromZ: number): DamageResult;
 }
 
 export interface EnemyDeps {
   scene: THREE.Scene;
   cameraRig: CameraRig;
+  pathfinder: Pathfinder;
   getPlayer: () => CombatPlayer;
   effects: Effects;
   geometries: EnemyGeometrySet;
@@ -34,6 +38,8 @@ export interface EnemyDeps {
   barMaterials: { bg: THREE.Material; fill: THREE.Material };
   onDied: (enemy: Enemy) => void;
   onStrike: (enemy: Enemy, result: DamageResult, amount: number) => void;
+  /** Ranged casters ask the manager to launch a projectile on this frame. */
+  onCast?: (enemy: Enemy) => void;
 }
 
 export interface EnemyInit {
@@ -97,6 +103,11 @@ export class Enemy {
   private flash = 0;
   private respawnTimer = 0;
   private telegraphHandle = -1;
+  private readonly chasePath: { x: number; z: number }[] = [];
+  private chaseIndex = 0;
+  private repathTimer = 0;
+  private repathTargetX = 0;
+  private repathTargetZ = 0;
   private readonly phase: number;
   private readonly homeYaw: number;
   private readonly moveResult = { x: 0, y: 0, z: 0 };
@@ -292,10 +303,17 @@ export class Enemy {
   /** Drop aggro (called when the player respawns at the camp). */
   clearAggro(): void {
     this.aggro = false;
+    this.resetChasePath();
     if (this.aiState === 'chase' || this.aiState === 'windup' || this.aiState === 'recover') {
       this.endTelegraph(false);
       this.setState('idle');
     }
+  }
+
+  private resetChasePath(): void {
+    this.chasePath.length = 0;
+    this.chaseIndex = 0;
+    this.repathTimer = 0;
   }
 
   private revive(): void {
@@ -303,6 +321,7 @@ export class Enemy {
     this.alive = true;
     this.aggro = false;
     this.flash = 0;
+    this.resetChasePath();
     this.velocityX = 0;
     this.velocityZ = 0;
     this.knockX = 0;
@@ -372,24 +391,81 @@ export class Enemy {
       case 'chase': {
         if (player.isDead || dist > this.stats.leashRadius) {
           this.aggro = false;
+          this.resetChasePath();
           this.setState('idle');
           break;
         }
-        if (dist <= this.stats.attackRange) {
+        const inCastBand = this.stats.ranged
+          ? dist <= this.stats.attackRange && dist >= this.stats.minDistance
+          : dist <= this.stats.attackRange;
+        if (inCastBand && dt > 0) {
           this.targetYaw = Math.atan2(dx, dz);
           this.beginWindup();
           break;
         }
-        steerX = dirX * this.stats.moveSpeed + sepX;
-        steerZ = dirZ * this.stats.moveSpeed + sepZ;
-        this.targetYaw = Math.atan2(dirX, dirZ);
+        if (this.stats.ranged && dist < this.stats.minDistance) {
+          // Kite away from the player while keeping the staff pointed at them.
+          const side = Math.sin(this.stateTime * 1.7 + this.phase) * 0.45;
+          steerX = (-dirX - dirZ * side) * this.stats.moveSpeed * 0.9 + sepX;
+          steerZ = (-dirZ + dirX * side) * this.stats.moveSpeed * 0.9 + sepZ;
+          this.targetYaw = Math.atan2(dx, dz);
+          break;
+        }
+        // Approach: follow an A* route when line of sight is blocked, otherwise
+        // steer straight at the player.
+        this.repathTimer -= dt;
+        const needsRepath =
+          this.repathTimer <= 0 ||
+          Math.hypot(px - this.repathTargetX, pz - this.repathTargetZ) > 2.2;
+        if (needsRepath) {
+          this.repathTimer = 0.55 + this.index * 0.035;
+          this.repathTargetX = px;
+          this.repathTargetZ = pz;
+          this.chasePath.length = 0;
+          this.chaseIndex = 0;
+          if (!this.deps.pathfinder.hasLineOfSight(this.position.x, this.position.z, px, pz)) {
+            const route = this.deps.pathfinder.findPath({
+              fromX: this.position.x,
+              fromZ: this.position.z,
+              toX: px,
+              toZ: pz,
+            });
+            if (route) {
+              for (const wp of route.points) this.chasePath.push(wp);
+            }
+          }
+        }
+        let goalX = px;
+        let goalZ = pz;
+        if (this.chasePath.length > 0) {
+          while (this.chaseIndex < this.chasePath.length - 1) {
+            const wp = this.chasePath[this.chaseIndex];
+            if (Math.hypot(wp.x - this.position.x, wp.z - this.position.z) < 0.8) {
+              this.chaseIndex += 1;
+            } else {
+              break;
+            }
+          }
+          const wp = this.chasePath[this.chaseIndex];
+          if (wp) {
+            goalX = wp.x;
+            goalZ = wp.z;
+          }
+        }
+        const gx = goalX - this.position.x;
+        const gz = goalZ - this.position.z;
+        const glen = Math.hypot(gx, gz) || 1;
+        steerX = (gx / glen) * this.stats.moveSpeed + sepX;
+        steerZ = (gz / glen) * this.stats.moveSpeed + sepZ;
+        this.targetYaw = Math.atan2(gx, gz);
         break;
       }
       case 'windup': {
         if (!player.isDead) this.targetYaw = Math.atan2(dx, dz);
         if (this.stateTime >= this.stats.windupTime) {
           this.endTelegraph(true);
-          this.strike(player);
+          if (this.stats.ranged) this.deps.onCast?.(this);
+          else this.strike(player);
           this.setState('recover');
         }
         break;

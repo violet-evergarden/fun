@@ -85,6 +85,12 @@ describe('Pathfinder', () => {
     }
   });
 
+  it('reports line of sight across open ground and blocked by obstacles', () => {
+    const pf = new Pathfinder({ field, obstacles: [{ x: -19, z: 7.5, radius: 2.4 }] });
+    expect(pf.hasLineOfSight(-14, 8, -23, 8)).toBe(false);
+    expect(pf.hasLineOfSight(-14, 8, -14, 2)).toBe(true);
+  });
+
   it('prefers shallow crossings over deep wading when costs differ', () => {
     // Crossing the river is allowed (wading) as long as an endpoint is near it.
     const pf = new Pathfinder({ field, obstacles: [] });

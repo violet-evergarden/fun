@@ -202,6 +202,95 @@ export function buildBruteGeometries(): EnemyGeometrySet {
   return { body: mergeParts(body), arm: buildBruteArm(), ember: mergeParts(ember) };
 }
 
+function buildAcolyteArm(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const upper = new THREE.BoxGeometry(0.09, 0.38, 0.1);
+  upper.translate(0, -0.19, 0);
+  parts.push(colored(upper, 0x5a3a46));
+  const fore = new THREE.BoxGeometry(0.08, 0.32, 0.09);
+  fore.translate(0, -0.54, 0);
+  parts.push(colored(fore, 0x6a4a56));
+  const hand = new THREE.SphereGeometry(0.055, 6, 5);
+  hand.translate(0, -0.74, 0);
+  parts.push(colored(hand, 0xb99a8c));
+  return mergeParts(parts);
+}
+
+/** Ember acolyte: slim maroon-robed caster with a staff orb and floating crystal. */
+export function buildAcolyteGeometries(): EnemyGeometrySet {
+  const body: THREE.BufferGeometry[] = [];
+
+  const robe = new THREE.CylinderGeometry(0.2, 0.5, 1.32, 8, 2);
+  robe.translate(0, 0.76, 0);
+  body.push(colored(robe, 0x4a2f3a));
+
+  for (let i = 0; i < 5; i += 1) {
+    const angle = (i / 5) * TAU + 0.5;
+    const tatter = new THREE.ConeGeometry(0.13, 0.5, 5);
+    tatter.rotateX(Math.PI);
+    tatter.translate(Math.cos(angle) * 0.36, 0.26, Math.sin(angle) * 0.36);
+    body.push(colored(tatter, 0x32212a));
+  }
+
+  const torso = new THREE.CylinderGeometry(0.26, 0.4, 0.6, 8, 1);
+  torso.translate(0, 1.5, 0);
+  body.push(colored(torso, 0x5a3a46));
+
+  const mantle = new THREE.ConeGeometry(0.4, 0.36, 8);
+  mantle.translate(0, 1.86, 0);
+  body.push(colored(mantle, 0x3a2530));
+
+  const hood = new THREE.SphereGeometry(0.24, 8, 6);
+  hood.scale(1, 1.15, 1.05);
+  hood.translate(0, 1.96, 0.02);
+  body.push(colored(hood, 0x3f2833));
+
+  const peak = new THREE.ConeGeometry(0.17, 0.5, 6);
+  peak.rotateX(-0.25);
+  peak.translate(0, 2.22, -0.06);
+  body.push(colored(peak, 0x3f2833));
+
+  for (const side of [-1, 1]) {
+    const collarSpike = new THREE.ConeGeometry(0.085, 0.42, 5);
+    collarSpike.rotateZ(side * -0.35);
+    collarSpike.translate(side * 0.27, 2.12, -0.08);
+    body.push(colored(collarSpike, 0x7a5a3c));
+  }
+
+  // Staff held on the right side (-X); the orb itself is emissive geometry.
+  const staff = new THREE.CylinderGeometry(0.032, 0.045, 1.95, 5, 1);
+  staff.rotateZ(0.07);
+  staff.translate(-0.44, 1.0, 0.14);
+  body.push(colored(staff, 0x4a382a));
+  const staffCrown = new THREE.ConeGeometry(0.09, 0.22, 5);
+  staffCrown.translate(-0.5, 1.94, 0.14);
+  body.push(colored(staffCrown, 0x7a5a3c));
+
+  const ember: THREE.BufferGeometry[] = [];
+  for (const side of [-1, 1]) {
+    const eye = new THREE.BoxGeometry(0.055, 0.03, 0.03);
+    eye.translate(side * 0.08, 1.95, 0.215);
+    ember.push(colored(eye, 0xffffff));
+  }
+  const core = new THREE.OctahedronGeometry(0.06, 0);
+  core.scale(1, 1.35, 0.6);
+  core.translate(0, 1.45, 0.28);
+  ember.push(colored(core, 0xffffff));
+
+  const orb = new THREE.OctahedronGeometry(0.1, 0);
+  orb.translate(-0.5, 2.12, 0.14);
+  ember.push(colored(orb, 0xffffff));
+
+  const crystal = new THREE.OctahedronGeometry(0.12, 0);
+  crystal.scale(0.8, 1.35, 0.8);
+  crystal.translate(0, 2.68, 0.12);
+  ember.push(colored(crystal, 0xffffff));
+
+  return { body: mergeParts(body), arm: buildAcolyteArm(), ember: mergeParts(ember) };
+}
+
 export function buildEnemyGeometries(kind: EnemyKind): EnemyGeometrySet {
-  return kind === 'brute' ? buildBruteGeometries() : buildWraithGeometries();
+  if (kind === 'brute') return buildBruteGeometries();
+  if (kind === 'acolyte') return buildAcolyteGeometries();
+  return buildWraithGeometries();
 }

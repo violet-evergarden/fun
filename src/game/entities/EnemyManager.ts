@@ -8,6 +8,7 @@ import type { TerrainField } from '../world/TerrainField';
 import type { CameraRig } from '../camera/CameraRig';
 import type { Effects } from '../effects/Effects';
 import { PLAYABLE_RADIUS, RUINS_CENTER } from '../world/Layout';
+import type { Pathfinder } from '../navigation/Pathfinder';
 import { ENEMY_STATS, isInMeleeArc, rollDamage, type EnemyKind } from './EnemyConfig';
 import { buildEnemyGeometries, type EnemyGeometrySet } from './EnemyGeometry';
 import { Enemy, type CombatPlayer, type DamageResult, type EnemyDeps } from './Enemy';
@@ -19,20 +20,54 @@ export interface EnemyManagerOptions {
   physics: PhysicsWorld;
   cameraRig: CameraRig;
   effects: Effects;
+  pathfinder: Pathfinder;
   getPlayer: () => CombatPlayer;
   onCombat: (event: CombatEvent) => void;
   /** Fired when the player's sword connects (for SFX). */
   onPlayerHit?: (crit: boolean) => void;
   /** Fired on every enemy strike attempt (for SFX). */
   onEnemySwing?: () => void;
+  /** Fired when a ranged caster releases a projectile (for SFX). */
+  onCast?: () => void;
+  /** Fired when a projectile bursts (for SFX). */
+  onProjectileBurst?: () => void;
   /** Fired on enemy death with the drop location (for loot). */
   onEnemyDied?: (x: number, y: number, z: number, kind: EnemyKind) => void;
 }
 
-const SPAWN_COUNT = 8;
+const SPAWN_COUNT = 10;
+const KIND_ORDER: EnemyKind[] = [
+  'wraith',
+  'brute',
+  'wraith',
+  'wraith',
+  'acolyte',
+  'brute',
+  'wraith',
+  'acolyte',
+  'wraith',
+  'wraith',
+];
+const PROJECTILE_POOL = 8;
 const PLAYER_ATTACK_RANGE = 3.05;
 const PLAYER_ATTACK_HALF_ANGLE = (68 * Math.PI) / 180;
 const PLAYER_DAMAGE = { base: 34, variance: 0.14, critChance: 0.2, critMultiplier: 1.7 };
+
+interface Projectile {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  damage: number;
+  originX: number;
+  originZ: number;
+  trailTimer: number;
+  mesh: THREE.Mesh | null;
+}
 
 /**
  * Spawns and updates every hostile creature, resolves the player's melee
@@ -52,8 +87,13 @@ export class EnemyManager {
   private readonly getPlayer: () => CombatPlayer;
   private readonly onPlayerHit?: (crit: boolean) => void;
   private readonly onEnemySwing?: () => void;
+  private readonly onCast?: () => void;
+  private readonly onProjectileBurst?: () => void;
   private readonly onEnemyDied?: (x: number, y: number, z: number, kind: EnemyKind) => void;
+  private readonly field: TerrainField;
   private readonly geometries: Record<EnemyKind, EnemyGeometrySet>;
+  private readonly projectileMeshes: THREE.Mesh[] = [];
+  private readonly projectiles: Projectile[] = [];
   private readonly barGeometries: { bg: THREE.BufferGeometry; fill: THREE.BufferGeometry };
   private readonly barMaterials: { bg: THREE.Material; fill: THREE.Material };
   private readonly rng = mulberry32(2718281);
@@ -67,12 +107,47 @@ export class EnemyManager {
     this.getPlayer = options.getPlayer;
     this.onPlayerHit = options.onPlayerHit;
     this.onEnemySwing = options.onEnemySwing;
+    this.onCast = options.onCast;
+    this.onProjectileBurst = options.onProjectileBurst;
     this.onEnemyDied = options.onEnemyDied;
+    this.field = field;
 
     this.geometries = {
       wraith: this.trackSet(assets, buildEnemyGeometries('wraith')),
       brute: this.trackSet(assets, buildEnemyGeometries('brute')),
+      acolyte: this.trackSet(assets, buildEnemyGeometries('acolyte')),
     };
+
+    // Pooled glowing orbs for ranged casts.
+    const projectileGeometry = assets.geometry(() => new THREE.SphereGeometry(0.15, 8, 6));
+    const projectileMaterial = assets.material(
+      new THREE.MeshBasicMaterial({
+        name: 'EnemyProjectile',
+        color: new THREE.Color(3.2, 1.0, 0.3),
+        fog: false,
+      }),
+    );
+    for (let i = 0; i < PROJECTILE_POOL; i += 1) {
+      const mesh = new THREE.Mesh(projectileGeometry, projectileMaterial);
+      mesh.visible = false;
+      scene.add(mesh);
+      this.projectileMeshes.push(mesh);
+      this.projectiles.push({
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        damage: 0,
+        originX: 0,
+        originZ: 0,
+        trailTimer: 0,
+        mesh: null,
+      });
+    }
     this.barGeometries = {
       bg: assets.geometry(() => new THREE.PlaneGeometry(1.08, 0.095)),
       fill: assets.geometry(() => {
@@ -107,6 +182,7 @@ export class EnemyManager {
     const deps: EnemyDeps = {
       scene,
       cameraRig,
+      pathfinder: options.pathfinder,
       getPlayer: options.getPlayer,
       effects,
       geometries: this.geometries.wraith,
@@ -114,12 +190,17 @@ export class EnemyManager {
       barMaterials: this.barMaterials,
       onDied: (enemy) => this.handleEnemyDied(enemy),
       onStrike: (enemy, result, amount) => this.handleEnemyStrike(enemy, result, amount),
+      onCast: (enemy) => {
+        this.onCast?.();
+        this.launchProjectile(enemy);
+      },
     };
 
     spawnPoints.forEach((pt, i) => {
       // Nearest is a wraith (quick first kill); the second nearest is a brute
       // so players (and the acceptance test) meet a heavy hitter early.
-      const kind: EnemyKind = i === 1 || i === 4 ? 'brute' : 'wraith';
+      // Acolytes are placed further out so they do not aggro the camp.
+      const kind: EnemyKind = KIND_ORDER[i] ?? 'wraith';
       const stats = ENEMY_STATS[kind];
       const feetY = field.heightAt(pt.x, pt.z) + 0.12;
       const body = physics.createCharacter(pt.x, feetY, pt.z, stats.radius, stats.halfHeight);
@@ -154,22 +235,22 @@ export class EnemyManager {
     const rng = mulberry32(424242);
     const pts: { x: number; z: number }[] = [];
     let attempts = 0;
-    while (pts.length < SPAWN_COUNT && attempts < 8000) {
+    while (pts.length < SPAWN_COUNT && attempts < 20000) {
       attempts += 1;
       const angle = rng() * TAU;
-      const radius = 13 + rng() * 19;
+      const radius = 12 + rng() * 24;
       const x = RUINS_CENTER.x + Math.cos(angle) * radius;
       const z = RUINS_CENTER.z + Math.sin(angle) * radius;
       const dSpawn = Math.hypot(x - field.spawnX, z - field.spawnZ);
-      if (dSpawn < 13.5 || dSpawn > 33) continue;
+      if (dSpawn < 13.5 || dSpawn > 36) continue;
       if (x < -4) continue;
       if (Math.hypot(x - RUINS_CENTER.x, z - RUINS_CENTER.z) < 8.5) continue;
       const h = field.heightAt(x, z);
-      if (h < 0.7 || h > 11) continue;
-      if (field.slopeAt(x, z) < 0.84) continue;
-      if (field.riverDistance(x, z) < 9.5) continue;
+      if (h < 0.7 || h > 12) continue;
+      if (field.slopeAt(x, z) < 0.8) continue;
+      if (field.riverDistance(x, z) < 9.0) continue;
       if (Math.hypot(x, z) > PLAYABLE_RADIUS - 5) continue;
-      if (pts.some((p) => Math.hypot(p.x - x, p.z - z) < 5.5)) continue;
+      if (pts.some((p) => Math.hypot(p.x - x, p.z - z) < 4.2)) continue;
       pts.push({ x, z });
     }
     pts.sort(
@@ -204,7 +285,7 @@ export class EnemyManager {
       }
       const roll = rollDamage(
         this.rng,
-        PLAYER_DAMAGE.base,
+        PLAYER_DAMAGE.base * this.getPlayer().damageMultiplier,
         PLAYER_DAMAGE.variance,
         PLAYER_DAMAGE.critChance,
         PLAYER_DAMAGE.critMultiplier,
@@ -241,6 +322,11 @@ export class EnemyManager {
   private handleEnemyStrike(enemy: Enemy, result: DamageResult, amount: number): void {
     void enemy;
     this.onEnemySwing?.();
+    this.resolvePlayerHit(result, amount);
+  }
+
+  /** Shared feedback for melee swings and projectile hits on the player. */
+  private resolvePlayerHit(result: DamageResult, amount: number): void {
     const p = this.getPlayer().position;
     if (result === 'hit') {
       this.hitsTaken += 1;
@@ -252,6 +338,89 @@ export class EnemyManager {
       this.dodges += 1;
       this.effects.spawnDamageText(p.x, p.y + 2.05, p.z, '闪避', 'dodge');
       this.onCombat({ kind: 'player-dodged', x: p.x, z: p.z });
+    }
+  }
+
+  private launchProjectile(enemy: Enemy): void {
+    const slot = this.projectiles.find((p) => !p.active);
+    if (!slot) return;
+    const meshIndex = this.projectiles.indexOf(slot);
+    const mesh = this.projectileMeshes[meshIndex];
+    if (!mesh) return;
+    const yaw = enemy.yaw;
+    const speed = enemy.stats.projectileSpeed;
+    slot.active = true;
+    slot.x = enemy.position.x + Math.sin(yaw) * 0.5;
+    slot.y = enemy.position.y + 1.25 * enemy.stats.scale;
+    slot.z = enemy.position.z + Math.cos(yaw) * 0.5;
+    slot.vx = Math.sin(yaw) * speed;
+    slot.vy = 0;
+    slot.vz = Math.cos(yaw) * speed;
+    slot.life = (enemy.stats.attackHitRange + 1.5) / speed;
+    slot.damage = enemy.stats.damage;
+    slot.originX = enemy.position.x;
+    slot.originZ = enemy.position.z;
+    slot.trailTimer = 0;
+    slot.mesh = mesh;
+    mesh.visible = true;
+    mesh.position.set(slot.x, slot.y, slot.z);
+  }
+
+  private deactivateProjectile(proj: Projectile): void {
+    proj.active = false;
+    if (proj.mesh) proj.mesh.visible = false;
+    this.effects.spawnFireBurst(proj.x, proj.y, proj.z);
+    this.onProjectileBurst?.();
+  }
+
+  private updateProjectiles(dt: number): void {
+    const player = this.getPlayer();
+    for (const proj of this.projectiles) {
+      if (!proj.active) continue;
+      proj.life -= dt;
+      proj.x += proj.vx * dt;
+      proj.y += proj.vy * dt;
+      proj.z += proj.vz * dt;
+      if (proj.mesh) {
+        proj.mesh.position.set(proj.x, proj.y, proj.z);
+        proj.mesh.rotation.y += dt * 9;
+        proj.mesh.rotation.x += dt * 5;
+      }
+      proj.trailTimer -= dt;
+      if (proj.trailTimer <= 0) {
+        proj.trailTimer += 0.045;
+        this.effects.embers.spawn(
+          proj.x,
+          proj.y,
+          proj.z,
+          (this.rng() - 0.5) * 0.6,
+          (this.rng() - 0.5) * 0.5 + 0.25,
+          (this.rng() - 0.5) * 0.6,
+          0.3 + this.rng() * 0.2,
+          0.07 + this.rng() * 0.05,
+          2.6,
+          0.9,
+          0.24,
+          0.4,
+          1.4,
+          -0.5,
+        );
+      }
+      let explode = false;
+      const ground = this.field.heightAt(proj.x, proj.z);
+      if (proj.life <= 0 || proj.y < ground + 0.25) {
+        explode = true;
+      } else {
+        const dx = player.position.x - proj.x;
+        const dz = player.position.z - proj.z;
+        const dy = player.position.y + 1.0 - proj.y;
+        if (dx * dx + dz * dz < 0.8 * 0.8 && Math.abs(dy) < 1.35) {
+          const result = player.takeDamage(proj.damage, proj.originX, proj.originZ);
+          if (result !== 'ignored') this.resolvePlayerHit(result, proj.damage);
+          explode = true;
+        }
+      }
+      if (explode) this.deactivateProjectile(proj);
     }
   }
 
@@ -283,6 +452,7 @@ export class EnemyManager {
     for (let i = 0; i < n; i += 1) {
       this.enemies[i].fixedUpdate(dt, this.separation[i * 2], this.separation[i * 2 + 1]);
     }
+    this.updateProjectiles(dt);
   }
 
   updateVisual(dt: number, elapsed: number, alpha: number): void {
@@ -294,13 +464,25 @@ export class EnemyManager {
     for (const enemy of this.enemies) enemy.clearAggro();
   }
 
-  telemetryEnemies(): { x: number; z: number; aggro: boolean }[] {
-    const result: { x: number; z: number; aggro: boolean }[] = [];
+  telemetryEnemies(): { x: number; z: number; aggro: boolean; kind: EnemyKind }[] {
+    const result: { x: number; z: number; aggro: boolean; kind: EnemyKind }[] = [];
     for (const enemy of this.enemies) {
-      if (enemy.alive)
-        result.push({ x: enemy.position.x, z: enemy.position.z, aggro: enemy.aggro });
+      if (enemy.alive) {
+        result.push({
+          x: enemy.position.x,
+          z: enemy.position.z,
+          aggro: enemy.aggro,
+          kind: enemy.kind,
+        });
+      }
     }
     return result;
+  }
+
+  activeProjectileCount(): number {
+    let count = 0;
+    for (const proj of this.projectiles) if (proj.active) count += 1;
+    return count;
   }
 
   aliveCount(): number {
@@ -326,5 +508,6 @@ export class EnemyManager {
   dispose(): void {
     for (const enemy of this.enemies) enemy.dispose();
     this.enemies.length = 0;
+    for (const mesh of this.projectileMeshes) mesh.removeFromParent();
   }
 }

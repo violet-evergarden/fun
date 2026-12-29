@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref, shallowRef } from 'vue';
 import type { CombatEvent, Telemetry, WorldSummary } from '@/game/core/GameTypes';
+import type { UpgradeId } from '@/game/progression/Upgrades';
 
 export type GameStatus = 'loading' | 'ready' | 'error';
 
@@ -34,6 +35,9 @@ const initialTelemetry = (): Telemetry => ({
   embers: 0,
   loot: [],
   audioMuted: false,
+  shrineNear: false,
+  shrineOpen: false,
+  upgrades: { edge: 0, vigor: 0, swiftness: 0, alchemy: 0 },
 });
 
 /**
@@ -51,6 +55,10 @@ export const useGameStore = defineStore('game', () => {
   const damageFlash = ref(0);
   /** Increments on respawn requests from the death overlay; App.vue forwards it to Game. */
   const respawnRequest = ref(0);
+  /** Forwarded to Game.purchaseUpgrade by App.vue. */
+  const upgradeRequest = ref<{ id: UpgradeId; nonce: number } | null>(null);
+  /** Increments when the player asks to close the shrine panel. */
+  const shrineCloseRequest = ref(0);
 
   const healthRatio = computed(() =>
     Math.max(0, Math.min(1, telemetry.value.health / Math.max(1, telemetry.value.maxHealth))),
@@ -78,6 +86,14 @@ export const useGameStore = defineStore('game', () => {
     respawnRequest.value += 1;
   }
 
+  function requestUpgrade(id: UpgradeId): void {
+    upgradeRequest.value = { id, nonce: (upgradeRequest.value?.nonce ?? 0) + 1 };
+  }
+
+  function requestCloseShrine(): void {
+    shrineCloseRequest.value += 1;
+  }
+
   function setError(message: string): void {
     errorMessage.value = message;
     status.value = 'error';
@@ -100,12 +116,16 @@ export const useGameStore = defineStore('game', () => {
     showHelp,
     damageFlash,
     respawnRequest,
+    upgradeRequest,
+    shrineCloseRequest,
     healthRatio,
     staminaRatio,
     applyWorld,
     applyTelemetry,
     applyCombat,
     requestRespawn,
+    requestUpgrade,
+    requestCloseShrine,
     setError,
     togglePerf,
     toggleHelp,

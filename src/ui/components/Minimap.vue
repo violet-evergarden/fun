@@ -122,6 +122,18 @@ function buildBase(summary: WorldSummary, size: number): HTMLCanvasElement {
     }
   }
 
+  // Ember shrine marker (cold teal diamond).
+  const [shx, shy] = toMap(summary.shrine.x, summary.shrine.z);
+  ctx.save();
+  ctx.translate(shx, shy);
+  ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = '#7fe6dc';
+  ctx.fillRect(-2.8, -2.8, 5.6, 5.6);
+  ctx.strokeStyle = 'rgba(6, 22, 22, 0.85)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-2.8, -2.8, 5.6, 5.6);
+  ctx.restore();
+
   // Darken outside the playable area.
   const gradient = ctx.createRadialGradient(
     size / 2,
@@ -208,17 +220,18 @@ function draw(): void {
   // Hostile creatures: red dots, brighter when aggroed.
   for (const enemy of t.enemies) {
     const [ex, ey] = toMap(enemy.x, enemy.z);
+    const caster = enemy.kind === 'acolyte';
     if (enemy.aggro) {
-      ctx.fillStyle = 'rgba(255, 110, 70, 0.28)';
+      ctx.fillStyle = caster ? 'rgba(200, 130, 255, 0.3)' : 'rgba(255, 110, 70, 0.28)';
       ctx.beginPath();
       ctx.arc(ex, ey, 6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#ff7a52';
+      ctx.fillStyle = caster ? '#d9a0ff' : '#ff7a52';
       ctx.beginPath();
       ctx.arc(ex, ey, 3.2, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      ctx.fillStyle = '#c9483a';
+      ctx.fillStyle = caster ? '#a868d8' : '#c9483a';
       ctx.beginPath();
       ctx.arc(ex, ey, 2.4, 0, Math.PI * 2);
       ctx.fill();

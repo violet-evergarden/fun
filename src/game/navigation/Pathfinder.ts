@@ -232,7 +232,8 @@ export class Pathfinder {
     return top;
   }
 
-  private lineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
+  /** True when the straight segment between two world points stays on walkable cells. */
+  hasLineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
     const dx = bx - ax;
     const dz = bz - az;
     const dist = Math.hypot(dx, dz);
@@ -343,7 +344,7 @@ export class Pathfinder {
     while (anchor < raw.length - 1) {
       let next = anchor + 1;
       for (let probe = raw.length - 1; probe > anchor + 1; probe -= 1) {
-        if (this.lineOfSight(raw[anchor].x, raw[anchor].z, raw[probe].x, raw[probe].z)) {
+        if (this.hasLineOfSight(raw[anchor].x, raw[anchor].z, raw[probe].x, raw[probe].z)) {
           next = probe;
           break;
         }

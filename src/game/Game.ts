@@ -31,6 +31,8 @@ import { AudioManager } from './audio/AudioManager';
 import { Pathfinder } from './navigation/Pathfinder';
 import { PathMarkers } from './navigation/PathMarkers';
 import { RUINS_CENTER } from './world/Layout';
+import { Shrine } from './world/Shrine';
+import type { UpgradeId } from './progression/Upgrades';
 
 const FIXED_DT = 1 / 60;
 const MAX_FIXED_STEPS = 5;
@@ -68,6 +70,9 @@ export class Game {
   private audio!: AudioManager;
   private pathfinder!: Pathfinder;
   private pathMarkers!: PathMarkers;
+  private shrine!: Shrine;
+  private shrineOpen = false;
+  private shrineNear = false;
   private lastPathVersion = -1;
   private systems: GameSystem[] = [];
 
@@ -134,6 +139,7 @@ export class Game {
         this.cameraRig.camera,
       );
       this.ruins = new Ruins(this.scene, this.assets, this.field, this.physics, this.effects);
+      this.shrine = new Shrine(this.scene, this.assets, this.field, this.physics);
       this.ambience = new Ambience(
         this.scene,
         this.assets,
@@ -152,6 +158,7 @@ export class Game {
           radius: r.kind === 'pillar' ? 0.7 : 0.85,
         })),
         { x: RUINS_CENTER.x + 2.9, z: RUINS_CENTER.z + 2.0, radius: 1.35 },
+        this.shrine.obstacle,
       ];
       this.pathfinder = new Pathfinder({ field: this.field, obstacles });
       this.pathMarkers = new PathMarkers(this.scene, this.assets, this.field);
@@ -195,10 +202,13 @@ export class Game {
         physics: this.physics,
         cameraRig: this.cameraRig,
         effects: this.effects,
+        pathfinder: this.pathfinder,
         getPlayer: () => this.player.controller,
         onCombat: (event) => this.emitCombat(event),
         onPlayerHit: (crit) => this.audio.playHit(crit),
         onEnemySwing: () => this.audio.playEnemySwing(),
+        onCast: () => this.audio.playCast(),
+        onProjectileBurst: () => this.audio.playFireHit(),
         onEnemyDied: (x, _y, z, kind) => this.loot.spawnEnemyLoot(kind, x, z),
       });
 
@@ -208,6 +218,7 @@ export class Game {
         this.water,
         this.vegetation,
         this.ruins,
+        this.shrine,
         this.ambience,
         this.effects,
         this.player,
@@ -302,11 +313,45 @@ export class Game {
     return this.audio ? this.audio.toggleMute() : false;
   }
 
+  private setShrineOpen(open: boolean): void {
+    if (this.shrineOpen === open) return;
+    this.shrineOpen = open;
+    if (open) {
+      this.player.controller.cancelPath();
+      this.accumulator = 0;
+    }
+  }
+
+  /** Close the shrine upgrade panel (E / Escape / UI button). */
+  closeShrine(): void {
+    this.setShrineOpen(false);
+  }
+
+  /** Purchase an upgrade at the shrine (UI button); returns whether it succeeded. */
+  purchaseUpgrade(id: UpgradeId): boolean {
+    if (!this.player) return false;
+    const result = this.player.controller.purchaseUpgrade(id);
+    if (result.ok) {
+      this.audio.playUpgrade();
+      this.effects.spawnDamageText(
+        this.shrine.x,
+        this.field.heightAt(this.shrine.x, this.shrine.z) + 3.5,
+        this.shrine.z,
+        '祝祷生效',
+        'heal',
+      );
+    } else {
+      this.audio.playDenied();
+    }
+    return result.ok;
+  }
+
   /** Bring the player back at the camp spawn (R key or death overlay button). */
   respawnPlayer(): void {
     if (!this.player || !this.enemies) return;
     const c = this.player.controller;
     if (c.state !== 'dead') return;
+    this.setShrineOpen(false);
     c.respawn(this.field.spawnX, this.field.spawnHeight, this.field.spawnZ, Math.PI / 4);
     this.cameraRig.snapTo(c.position);
     this.enemies.onPlayerRespawn();
@@ -404,39 +449,62 @@ export class Game {
     const dt = Math.min(Math.max(rawDt, 0), 0.1);
     this.elapsed += dt;
 
+    const controller = this.player.controller;
+
+    // --- Shrine interaction (E opens/closes, Escape closes) ----------------
+    if (this.input.consumeCancel() && this.shrineOpen) this.setShrineOpen(false);
+    if (this.input.consumeInteract()) {
+      if (this.shrineOpen) this.setShrineOpen(false);
+      else if (this.shrineNear && controller.state !== 'dead') this.setShrineOpen(true);
+    }
+    const paused = this.shrineOpen;
+
     // --- Frame-level camera & pointer input --------------------------------
-    const wheel = this.input.consumeWheelDelta();
-    if (wheel !== 0) this.cameraRig.zoomBy(wheel);
-    const rotateAxis = this.input.getRotateAxis();
-    const dragDelta = this.input.consumeMiddleDrag();
-    const rotate = rotateAxis * 1.6 * dt + dragDelta * -0.006;
-    if (rotate !== 0) this.cameraRig.rotateBy(rotate);
-    this.adapter.beginFrame();
-    if (this.player.controller.state === 'dead' && this.input.isDown('KeyR')) {
-      this.respawnPlayer();
+    if (!paused) {
+      const wheel = this.input.consumeWheelDelta();
+      if (wheel !== 0) this.cameraRig.zoomBy(wheel);
+      const rotateAxis = this.input.getRotateAxis();
+      const dragDelta = this.input.consumeMiddleDrag();
+      const rotate = rotateAxis * 1.6 * dt + dragDelta * -0.006;
+      if (rotate !== 0) this.cameraRig.rotateBy(rotate);
+      this.adapter.beginFrame();
+      if (controller.state === 'dead' && this.input.isDown('KeyR')) {
+        this.respawnPlayer();
+      }
+    } else {
+      this.input.consumeWheelDelta();
+      this.input.consumeMiddleDrag();
     }
 
-    // --- Fixed-step simulation ---------------------------------------------
-    this.accumulator += dt;
+    // --- Fixed-step simulation (paused while the shrine panel is open) -----
     let steps = 0;
-    while (this.accumulator >= FIXED_DT && steps < MAX_FIXED_STEPS) {
-      this.player.fixedUpdate(FIXED_DT);
-      this.enemies.fixedUpdate(FIXED_DT);
-      this.physics.step(FIXED_DT);
-      this.accumulator -= FIXED_DT;
-      steps += 1;
+    if (!paused) {
+      this.accumulator += dt;
+      while (this.accumulator >= FIXED_DT && steps < MAX_FIXED_STEPS) {
+        this.player.fixedUpdate(FIXED_DT);
+        this.enemies.fixedUpdate(FIXED_DT);
+        this.physics.step(FIXED_DT);
+        this.accumulator -= FIXED_DT;
+        steps += 1;
+      }
+      if (steps === MAX_FIXED_STEPS) this.accumulator = 0;
     }
-    if (steps === MAX_FIXED_STEPS) this.accumulator = 0;
-    const alpha = this.accumulator / FIXED_DT;
+    const alpha = paused ? 1 : this.accumulator / FIXED_DT;
 
     // --- Variable-step presentation ----------------------------------------
-    this.player.updateVisual(dt, this.elapsed, alpha);
+    this.player.updateVisual(paused ? 0 : dt, this.elapsed, alpha);
     const rp = this.player.renderPosition;
     this.cameraRig.update(dt, rp);
-    this.enemies.updateVisual(dt, this.elapsed, alpha);
-    this.loot.update(dt, this.elapsed);
+    this.enemies.updateVisual(paused ? 0 : dt, this.elapsed, alpha);
+    if (!paused) {
+      this.loot.update(dt, this.elapsed);
+    }
+    this.shrine.update(dt, this.elapsed);
+    this.shrineNear =
+      controller.state !== 'dead' &&
+      Math.hypot(controller.position.x - this.shrine.x, controller.position.z - this.shrine.z) <
+        2.9;
     this.audio.update(dt, this.field.riverDistance(rp.x, rp.z));
-    const controller = this.player.controller;
     if (controller.pathVersion !== this.lastPathVersion) {
       this.lastPathVersion = controller.pathVersion;
       const remaining = controller.getRemainingPath();
@@ -452,9 +520,9 @@ export class Game {
     this.water.update(dt, this.elapsed);
     this.vegetation.setFocus(rp.x, rp.z);
     this.vegetation.update(dt, this.elapsed);
-    this.ruins.update(dt, this.elapsed);
+    this.ruins.update(paused ? 0 : dt, this.elapsed);
     this.ambience.update(dt, this.elapsed);
-    this.effects.update(dt, this.elapsed);
+    if (!paused) this.effects.update(dt, this.elapsed);
 
     this.renderer.render();
 
@@ -494,7 +562,7 @@ export class Game {
     const c = this.player.controller;
     const telemetry: Telemetry = {
       health: c.health,
-      maxHealth: PLAYER.maxHealth,
+      maxHealth: c.maxHealth,
       stamina: c.stamina,
       maxStamina: PLAYER.maxStamina,
       attackReady: c.attackReady,
@@ -522,6 +590,9 @@ export class Game {
       embers: c.embers,
       loot: this.loot.telemetryLoot(),
       audioMuted: this.audio.isMuted,
+      shrineNear: this.shrineNear,
+      shrineOpen: this.shrineOpen,
+      upgrades: { ...c.upgradeLevels },
     };
     this.lastTelemetry = telemetry;
     this.callbacks.onTelemetry(telemetry);
@@ -538,6 +609,7 @@ export class Game {
       trees: this.vegetation.treeSummary,
       rocks: this.vegetation.rockSummary,
       ruins: this.ruins.summary,
+      shrine: { x: this.shrine.x, z: this.shrine.z },
       stats: { ...this.vegetation.stats },
     };
   }
@@ -624,6 +696,14 @@ export class Game {
         state: this.audio ? this.audio.state : 'none',
         muted: this.audio ? this.audio.isMuted : false,
       },
+      shrine: {
+        x: this.shrine ? this.shrine.x : 0,
+        z: this.shrine ? this.shrine.z : 0,
+        near: this.shrineNear,
+        open: this.shrineOpen,
+      },
+      upgrades: c ? { ...c.upgradeLevels } : { edge: 0, vigor: 0, swiftness: 0, alchemy: 0 },
+      projectiles: this.enemies ? this.enemies.activeProjectileCount() : 0,
       frameSamples: samples,
       pendingMoveTarget: c?.moveTarget ? { x: c.moveTarget.x, z: c.moveTarget.z } : null,
       objects: {

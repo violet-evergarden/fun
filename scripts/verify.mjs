@@ -412,10 +412,11 @@ try {
   let cs = await cSnap();
   const wraithCount = cs.enemies.filter((e) => e.kind === 'wraith').length;
   const bruteCount = cs.enemies.filter((e) => e.kind === 'brute').length;
+  const acolyteCount = cs.enemies.filter((e) => e.kind === 'acolyte').length;
   check(
-    '敌人已生成（8 个，含游魂与巨怪）',
-    cs.enemies.length === 8 && wraithCount > 0 && bruteCount > 0,
-    `wraith=${wraithCount} brute=${bruteCount}`,
+    '敌人已生成（10 个，含游魂 / 巨怪 / 烬火祭司）',
+    cs.enemies.length === 10 && wraithCount > 0 && bruteCount > 0 && acolyteCount === 2,
+    `wraith=${wraithCount} brute=${bruteCount} acolyte=${acolyteCount}`,
   );
   await combatPage.screenshot({ path: path.join(artifacts, '07-combat-spawn.png') });
   const audioInitial = cs.audio;
@@ -523,10 +524,31 @@ try {
   await sleep(140);
   await combatPage.screenshot({ path: path.join(artifacts, '08a-loot.png') });
   const emberCollected = await cWaitFor((s) => s.vitals.embers > 0, 5000, 60);
+  // Walk over any remaining shards so we hold enough embers for the shrine.
+  const lootWalkStart = Date.now();
+  while (Date.now() - lootWalkStart < 4500) {
+    const lootSnap = await cSnap();
+    if (lootSnap.loot.length === 0 || lootSnap.vitals.embers >= 4) break;
+    if (lootSnap.player.state === 'dead') break;
+    const drop = lootSnap.loot[0];
+    const pt = await cToScreen(drop.x, lootSnap.player.y + 0.5, drop.z);
+    if (pt) {
+      const p = cClamp(pt);
+      await combatPage.mouse.click(p.x, p.y, { button: 'right' });
+    }
+    await sleep(280);
+  }
+  cs = await cSnap();
+  const embersAfterLoot = cs.vitals.embers;
   check(
     '掉落被磁吸收集（余烬计数增加）',
-    Boolean(emberCollected),
-    emberCollected ? `embers=${emberCollected.vitals.embers}` : 'not collected',
+    Boolean(emberCollected) && embersAfterLoot > 0,
+    `embers=${embersAfterLoot}`,
+  );
+  check(
+    '收集余烬 ≥ 2（可用于祭坛献祭）',
+    embersAfterLoot >= 2,
+    `embers=${embersAfterLoot}, remaining loot=${cs.loot.length}`,
   );
 
   // --- Stand next to an enemy, take damage, drink a potion, then die --------
@@ -645,6 +667,144 @@ try {
     muteBefore === false && mutedState.muted === true && unmutedState.muted === false,
     `muted ${muteBefore} → ${mutedState.muted} → ${unmutedState.muted}`,
   );
+  // --- Ember shrine: approach, open panel (world paused), buy an upgrade ----
+  cs = await cSnap();
+  const shrinePos = cs.shrine;
+  let reachedShrine = cs.shrine.near;
+  const shrineWalkStart = Date.now();
+  while (!reachedShrine && Date.now() - shrineWalkStart < 7000) {
+    const shSnap = await cSnap();
+    if (shSnap.player.state === 'dead') break;
+    const shPt = await cToScreen(shrinePos.x, 3.5, shrinePos.z);
+    if (shPt) {
+      const p = cClamp(shPt);
+      await combatPage.mouse.click(p.x, p.y, { button: 'right' });
+    }
+    await sleep(300);
+    reachedShrine = (await cSnap()).shrine.near;
+  }
+  cs = await cSnap();
+  const promptVisible = await combatPage
+    .locator('.hud__shrine-prompt')
+    .isVisible()
+    .catch(() => false);
+  check(
+    '走近灰烬祭坛出现交互提示',
+    reachedShrine && promptVisible,
+    `near=${reachedShrine} prompt=${promptVisible}`,
+  );
+  await combatPage.screenshot({ path: path.join(artifacts, '11-shrine-prompt.png') });
+  await combatPage.keyboard.press('KeyE');
+  const modalOpen = await cWaitFor((s) => s.shrine.open === true, 1200, 30);
+  const modalVisible = await combatPage
+    .locator('.shrine-modal')
+    .isVisible()
+    .catch(() => false);
+  check('按 E 打开灰烬祭坛强化面板', Boolean(modalOpen) && modalVisible, '');
+  await combatPage.screenshot({ path: path.join(artifacts, '12-shrine-modal.png') });
+  // World must be paused while the panel is open: WASD does nothing.
+  const pauseBefore = (await cSnap()).player;
+  await combatPage.keyboard.down('KeyW');
+  await sleep(420);
+  await combatPage.keyboard.up('KeyW');
+  const pauseAfter = (await cSnap()).player;
+  const pausedMove = Math.hypot(pauseAfter.x - pauseBefore.x, pauseAfter.z - pauseBefore.z);
+  check('祭坛面板打开时世界暂停（移动无效）', pausedMove < 0.05, `moved=${pausedMove.toFixed(3)}m`);
+  // Purchase the first upgrade (edge, cost 2 embers).
+  const beforeBuy = await cSnap();
+  const embersBefore = beforeBuy.vitals.embers;
+  await combatPage.locator('.upgrade__buy').first().click();
+  const bought = await cWaitFor(
+    (s) => s.upgrades.edge === beforeBuy.upgrades.edge + 1 && s.vitals.embers <= embersBefore - 2,
+    2000,
+    30,
+  );
+  check(
+    '献祭余烬购买升级（锋刃祝祷 +1）',
+    Boolean(bought),
+    bought
+      ? `embers ${embersBefore} → ${bought.vitals.embers}, edge=${bought.upgrades.edge}`
+      : 'purchase failed',
+  );
+  await combatPage.screenshot({ path: path.join(artifacts, '13-shrine-upgraded.png') });
+  await combatPage.locator('.shrine-modal__close').click();
+  const closedModal = await cWaitFor((s) => s.shrine.open === false, 2000, 30);
+  await sleep(260);
+  const modalGone = !(await combatPage.locator('.shrine-modal').count());
+  check(
+    '离开祭坛并恢复探索',
+    Boolean(closedModal) && modalGone,
+    `closed=${Boolean(closedModal)} modalGone=${modalGone}`,
+  );
+  await sleep(350);
+  await combatPage.screenshot({ path: path.join(artifacts, '14-shrine-after.png') });
+  report.measurements.progression = {
+    embersAtShrine: embersBefore,
+    edgeLevel: bought ? bought.upgrades.edge : 0,
+    embersAfterPurchase: bought ? bought.vitals.embers : embersBefore,
+  };
+
+  // --- Ranged acolyte: beam telegraph + projectile + damage -----------------
+  let projectileSeen = false;
+  let rangedHit = false;
+  const hasAcolyte = (await cSnap()).enemies.some((e) => e.kind === 'acolyte' && e.alive);
+  if (hasAcolyte) {
+    const approachAcolyte = async (maxMs, stopDist) => {
+      const start = Date.now();
+      while (Date.now() - start < maxMs) {
+        const s = await cSnap();
+        if (s.player.state === 'dead') return s;
+        const acolytes = s.enemies.filter((e) => e.kind === 'acolyte' && e.alive);
+        if (!acolytes.length) return null;
+        acolytes.sort(
+          (a, b) =>
+            Math.hypot(a.x - s.player.x, a.z - s.player.z) -
+            Math.hypot(b.x - s.player.x, b.z - s.player.z),
+        );
+        const target = acolytes[0];
+        const dist = Math.hypot(target.x - s.player.x, target.z - s.player.z);
+        if (dist < stopDist) return s;
+        const pt = await cToScreen(target.x, target.y + 1.15, target.z);
+        if (pt) {
+          const p = cClamp(pt);
+          await combatPage.mouse.click(p.x, p.y, { button: 'right' });
+        }
+        await sleep(340);
+      }
+      return null;
+    };
+    const nearAcolyte = await approachAcolyte(15000, 10.2);
+    if (nearAcolyte) {
+      const healthBefore = (await cSnap()).vitals.health;
+      const projStart = Date.now();
+      while (Date.now() - projStart < 9000) {
+        const s = await cSnap();
+        if (!projectileSeen && s.projectiles > 0) {
+          projectileSeen = true;
+          await combatPage.screenshot({ path: path.join(artifacts, '15-acolyte-projectile.png') });
+        }
+        if (s.player.state === 'dead') break;
+        if (s.vitals.health < healthBefore && projectileSeen) {
+          rangedHit = true;
+          break;
+        }
+        await sleep(25);
+      }
+      check('烬火祭司释放远程投射物', projectileSeen, '');
+      check(
+        '与祭司交战受到伤害',
+        rangedHit,
+        `health ${healthBefore.toFixed(0)} → ${(await cSnap()).vitals.health.toFixed(0)}`,
+      );
+    } else {
+      check('烬火祭司释放远程投射物', false, 'could not reach an acolyte');
+    }
+  } else {
+    check('烬火祭司释放远程投射物', false, 'no living acolyte');
+  }
+  report.measurements.ranged = { projectileSeen, rangedHit };
+  await sleep(250);
+
   const hudText2 = await combatPage
     .locator('.hud')
     .innerText()

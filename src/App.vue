@@ -11,6 +11,8 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 let game: Game | null = null;
 let keyAbort: AbortController | null = null;
 let stopRespawnWatch: (() => void) | null = null;
+let stopUpgradeWatch: (() => void) | null = null;
+let stopShrineCloseWatch: (() => void) | null = null;
 
 declare global {
   interface Window {
@@ -32,6 +34,16 @@ onMounted(async () => {
   stopRespawnWatch = watch(
     () => store.respawnRequest,
     () => game?.respawnPlayer(),
+  );
+  stopUpgradeWatch = watch(
+    () => store.upgradeRequest,
+    (request) => {
+      if (request) game?.purchaseUpgrade(request.id);
+    },
+  );
+  stopShrineCloseWatch = watch(
+    () => store.shrineCloseRequest,
+    () => game?.closeShrine(),
   );
 
   keyAbort = new AbortController();
@@ -56,6 +68,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   stopRespawnWatch?.();
   stopRespawnWatch = null;
+  stopUpgradeWatch?.();
+  stopUpgradeWatch = null;
+  stopShrineCloseWatch?.();
+  stopShrineCloseWatch = null;
   keyAbort?.abort();
   keyAbort = null;
   game?.dispose();

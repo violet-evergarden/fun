@@ -46,7 +46,7 @@ export interface Telemetry {
   potions: number;
   maxPotions: number;
   kills: number;
-  enemies: { x: number; z: number; aggro: boolean }[];
+  enemies: { x: number; z: number; aggro: boolean; kind: string }[];
   fps: number;
   fpsAvg: number;
   fpsMin: number;
@@ -67,6 +67,9 @@ export interface Telemetry {
   embers: number;
   loot: { x: number; z: number; kind: 'ember' | 'potion' }[];
   audioMuted: boolean;
+  shrineNear: boolean;
+  shrineOpen: boolean;
+  upgrades: { edge: number; vigor: number; swiftness: number; alchemy: number };
 }
 
 export interface WorldSummary {
@@ -78,6 +81,7 @@ export interface WorldSummary {
   trees: { x: number; z: number; radius: number }[];
   rocks: { x: number; z: number; radius: number }[];
   ruins: { x: number; z: number; kind: 'pillar' | 'brazier' }[];
+  shrine: { x: number; z: number };
   stats: {
     trees: number;
     grass: number;
@@ -134,6 +138,9 @@ export interface DebugSnapshot {
   telegraphs: number;
   loot: { x: number; z: number; kind: 'ember' | 'potion' }[];
   audio: { state: string; muted: boolean };
+  shrine: { x: number; z: number; near: boolean; open: boolean };
+  upgrades: { edge: number; vigor: number; swiftness: number; alchemy: number };
+  projectiles: number;
   frameSamples: number[];
   pendingMoveTarget: { x: number; z: number } | null;
   objects: { sceneChildren: number; meshes: number; instancedMeshes: number };

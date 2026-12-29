@@ -206,6 +206,18 @@ export class AudioManager {
     this.noise(0.26, 0.2, 'bandpass', 420, 170, 1.1);
   }
 
+  /** Ranged caster charge-and-release whoosh. */
+  playCast(): void {
+    this.tone('sawtooth', 150, 420, 0.45, 0.09, 0, 0.12);
+    this.tone('sine', 880, 1320, 0.28, 0.07, 0.22, 0.04);
+    this.noise(0.4, 0.16, 'bandpass', 320, 1500, 1.4, 0.1);
+  }
+
+  playFireHit(): void {
+    this.noise(0.22, 0.24, 'lowpass', 1100, 210, 0.8);
+    this.tone('sine', 150, 46, 0.2, 0.22);
+  }
+
   playHit(crit: boolean): void {
     this.noise(0.09, crit ? 0.4 : 0.3, 'highpass', 1200, 600, 0.8);
     this.tone('sine', crit ? 240 : 170, 55, 0.14, crit ? 0.34 : 0.26);
@@ -257,6 +269,19 @@ export class AudioManager {
     this.tone('sawtooth', 110, 55, 1.1, 0.22, 0, 0.02);
     this.tone('sawtooth', 82, 41, 1.3, 0.18, 0.02, 0.04);
     this.noise(0.8, 0.2, 'lowpass', 500, 120, 0.7);
+  }
+
+  /** Warm ascending chime when an ember-shrine upgrade is purchased. */
+  playUpgrade(): void {
+    this.tone('sine', 523, 523, 0.16, 0.12, 0, 0.01);
+    this.tone('sine', 659, 659, 0.16, 0.11, 0.08, 0.01);
+    this.tone('sine', 784, 784, 0.2, 0.1, 0.16, 0.01);
+    this.tone('sine', 1046, 1318, 0.5, 0.1, 0.26, 0.02);
+  }
+
+  playDenied(): void {
+    this.tone('square', 150, 110, 0.16, 0.08);
+    this.tone('square', 120, 90, 0.16, 0.06, 0.06);
   }
 
   playRespawn(): void {

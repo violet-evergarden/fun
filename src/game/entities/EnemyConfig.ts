@@ -1,6 +1,6 @@
 /** Pure combat rules & enemy tuning shared by gameplay, tests and UI. */
 
-export type EnemyKind = 'wraith' | 'brute';
+export type EnemyKind = 'wraith' | 'brute' | 'acolyte';
 
 export type DamageResult = 'hit' | 'dodged' | 'ignored';
 
@@ -29,6 +29,12 @@ export interface EnemyStats {
   scale: number;
   knockbackScale: number;
   respawnTime: number;
+  /** Ranged casters launch projectiles instead of a melee swing. */
+  ranged: boolean;
+  /** Distance band a ranged enemy tries to hold while casting. */
+  keepDistance: number;
+  minDistance: number;
+  projectileSpeed: number;
 }
 
 export const ENEMY_STATS: Record<EnemyKind, EnemyStats> = {
@@ -51,6 +57,10 @@ export const ENEMY_STATS: Record<EnemyKind, EnemyStats> = {
     scale: 1.0,
     knockbackScale: 4.6,
     respawnTime: 14,
+    ranged: false,
+    keepDistance: 0,
+    minDistance: 0,
+    projectileSpeed: 0,
   },
   brute: {
     kind: 'brute',
@@ -71,6 +81,34 @@ export const ENEMY_STATS: Record<EnemyKind, EnemyStats> = {
     scale: 1.38,
     knockbackScale: 2.2,
     respawnTime: 16,
+    ranged: false,
+    keepDistance: 0,
+    minDistance: 0,
+    projectileSpeed: 0,
+  },
+  acolyte: {
+    kind: 'acolyte',
+    name: '烬火祭司',
+    maxHp: 55,
+    moveSpeed: 3.4,
+    aggroRadius: 15,
+    leashRadius: 32,
+    attackRange: 10.5,
+    attackHitRange: 11.5,
+    attackHalfAngleDeg: 8,
+    damage: 13,
+    windupTime: 0.85,
+    recoverTime: 0.7,
+    hitstunTime: 0.22,
+    radius: 0.4,
+    halfHeight: 0.55,
+    scale: 0.94,
+    knockbackScale: 4.0,
+    respawnTime: 15,
+    ranged: true,
+    keepDistance: 6.5,
+    minDistance: 4.0,
+    projectileSpeed: 11.5,
   },
 };
 
