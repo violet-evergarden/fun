@@ -2,6 +2,8 @@
 
 一款使用 Three.js 构建的暗黑奇幻风格 3D 等距视角动作角色扮演游戏。
 
+**[在线体验 · 点击即玩 →](https://violet-evergarden.github.io/fun/)**
+
 ![主要语言](https://img.shields.io/badge/%E4%B8%BB%E8%A6%81%E8%AF%AD%E8%A8%80-TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![Three.js](https://img.shields.io/badge/Three.js-0.188-000000?style=flat-square&logo=threedotjs&logoColor=white)
 ![Vue 3](https://img.shields.io/badge/Vue-3.5-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white)
@@ -15,14 +17,17 @@
 
 > 以下画面均由本仓库的自动化验收脚本在真实浏览器（Chrome，1440×900）中运行游戏时截取，未做合成或后期修饰。
 
-|                              游戏画面                              | 说明                                                                     |
-| :----------------------------------------------------------------: | :----------------------------------------------------------------------- |
-|          ![森林营地与遗迹](docs/screenshots/01-world.jpg)          | **森林营地与遗迹**：出生点旁的灰烬祭坛、余烬火盆与石阵，四周为程序化森林 |
-|       ![近战战斗与攻击预警](docs/screenshots/02-combat.jpg)        | **近战战斗**：挥砍弧光与伤害飘字，地面红色扇面为敌人的攻击预警           |
-|           ![Boss 烬冠守卫](docs/screenshots/03-boss.jpg)           | **Boss 战**：首领「烬冠守卫」、三连余烬齐射与顶部首领血条                |
-|        ![行囊与装备界面](docs/screenshots/04-inventory.jpg)        | **行囊与装备**：稀有度配色、词缀详情、穿戴、卸下与回收                   |
-|            ![灰烬祭坛](docs/screenshots/05-shrine.jpg)             | **灰烬祭坛**：消耗余烬永久强化伤害、生命、闪避与药剂                     |
-| ![寻路标记与性能监测面板](docs/screenshots/06-navigation-perf.jpg) | **寻路与完整界面**：点击移动的路径标记，右上角为实时性能监测面板         |
+![灰烬之森实机主场景：森林营地、灰烬祭坛与余烬火盆](docs/screenshots/01-world.jpg)
+
+_主场景 · 出生点旁的灰烬祭坛与余烬火盆，远处是石阵遗迹与程序化森林_
+
+|                              游戏画面                              | 说明                                                             |
+| :----------------------------------------------------------------: | :--------------------------------------------------------------- |
+|       ![实时战斗与攻击预警](docs/screenshots/02-combat.jpg)        | **实时战斗**：挥砍弧光、伤害飘字与敌人扇形攻击预警               |
+|              ![Boss 战](docs/screenshots/03-boss.jpg)              | **Boss 挑战**：烬冠守卫、三连余烬齐射与顶部首领血条              |
+|        ![行囊与装备界面](docs/screenshots/04-inventory.jpg)        | **随机装备与背包**：稀有度配色、词缀详情、穿戴、卸下与回收       |
+|            ![灰烬祭坛](docs/screenshots/05-shrine.jpg)             | **角色成长**：在灰烬祭坛消耗余烬，永久强化伤害、生命、闪避与药剂 |
+| ![寻路标记与性能监测面板](docs/screenshots/06-navigation-perf.jpg) | **寻路与性能面板**：点击移动的路径标记，右上角为实时性能监测面板 |
 
 ## 项目简介
 
